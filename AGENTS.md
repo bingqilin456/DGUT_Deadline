@@ -157,9 +157,6 @@ DGUT 优学院是**单主机 + 路径前缀**，不是「一子系统一子域�
   `answerTimes >= 1` 为 `submitted`（显示「已交卷 X/Y」，悬停可见 `subjective + objective` 得分，并抑制后续提醒），
   `answerTimes === 0` 为 `not_submitted`（显示「未交卷 0/Y」），字段缺失时保守置 `unknown`（显示「参加状态未知」）。
   证据见 `investigation/lms/exam-probe-result.json` 与 `docs/PLATFORM_FINDINGS.md` §3.10。
-- ✅ **「只登录一次」**（2026-11-24）：两个平台共用一份浏览器 profile，
-  首次登录后靠 `CASTGC` 长期票据（实测约 2 周）自动免密续期，**不保存任何密码**。
-  详见 `docs/PLATFORM_FINDINGS.md` §3.11，验证脚本 `scripts/one-login-e2e.mjs`。
 - ⏳ 提醒引擎、托盘、系统通知：代码骨架已就绪，**尚未做实机验证**。
 - ⏳ NSIS 安装包：**尚未制作**。
 
@@ -181,6 +178,7 @@ DGUT 优学院是**单主机 + 路径前缀**，不是「一子系统一子域�
 ⇒ `kind` 由**接口来源**决定，**不由标题内容决定**。
 叫「期末考试」但来自作业接口的条目就是 `kind='homework'`，继续用作业模型与作业文案。
 **禁止**按标题正则（`期末|期中|测验|考试`）推断条目性质。
+
 
 
 
