@@ -20,8 +20,9 @@ import type {
   ListItemKind,
   SessionStatus,
   SourceId,
+  TaskItem,
 } from '@dgut-deadline/shared';
-import type { ExamThresholdSetting, ThresholdSetting } from './thresholds';
+import type { ExamThresholdSetting, TaskThresholdSetting, ThresholdSetting } from './thresholds';
 
 /** 两种实体共用的 UI 附加字段（主进程组装，渲染进程只读）。 */
 interface UiMeta {
@@ -69,6 +70,14 @@ export interface AppSnapshot {
   browserReady: boolean;
   /** 当前是否处于演示模式（列表中全部为演示数据）。 */
   demoMode?: boolean;
+  /**
+   * 用户自己的任务清单（v4 新增）。
+   *
+   * 与 `assignments` **完全独立**：这里勾选完成只影响本地清单，
+   * 绝不回写平台提交状态（红线 1/3）。空数组表示"确实没有任务"，
+   * 与"读取失败"无关——任务只存在本机，没有远端读取这一步。
+   */
+  tasks: TaskItem[];
 }
 
 export interface SettingsDto {
@@ -88,6 +97,15 @@ export interface SettingsDto {
   showDemoData?: boolean;
   /** 已结束考试在列表中保留多少小时（便于回看考场/座位），默认 24。 */
   endedExamRetentionHours?: number;
+  /**
+   * 是否对本机任务清单发提醒（v5）。
+   *
+   * 用户在设置里显式打开才生效；**默认 false**（2026-11-27 决策）。
+   * 关闭时任务完全不参与提醒计算。
+   */
+  taskReminderEnabled?: boolean;
+  /** 任务清单提醒阈值（分钟级）。仅 taskReminderEnabled 为 true 时生效。 */
+  taskThresholds?: TaskThresholdSetting[];
 }
 
 export type IpcChannel =
@@ -98,7 +116,8 @@ export type IpcChannel =
   | 'app:updateSettings'
   | 'app:exportDiagnostics'
   | 'app:testNotification'
-  | 'app:diagnoseSource';
+  | 'app:diagnoseSource'
+  | 'app:saveTasks';
 
 /** 通知能力诊断结果。 */
 export interface NotificationDiag {
@@ -143,6 +162,13 @@ export interface IpcApi {
   testNotification(): Promise<NotificationDiag>;
   /** 诊断某个平台的接入链路，精确报告卡在哪一步。 */
   diagnoseSource(source: SourceId): Promise<SourceDiagnostic>;
+  /**
+   * 保存任务清单（全量）。
+   *
+   * 主进程会重新归一化：丢弃坏条目、截断超长文本、修正重复 id。
+   * 返回保存后的真实状态（以主进程结果为准，渲染层不要假设"我传什么就存什么"）。
+   */
+  saveTasks(tasks: TaskItem[]): Promise<AppSnapshot>;
   /** 订阅同步状态变化。 */
   onSnapshot(cb: (snap: AppSnapshot) => void): () => void;
 }

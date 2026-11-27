@@ -23,6 +23,30 @@
  *  1. 已存在于用户机器上的 121+20 条缓存无需搬迁，降低写坏风险；
  *  2. 「按 kind 部分替换」用拆键天然满足：考试失败绝不碰 assignments；
  *  3. 回滚友好：删掉 exams.* 即退化为纯作业，作业数据零影响。
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * schema v3 → v4（2026-11-26，接入「任务清单」）
+ * ══════════════════════════════════════════════════════════════════════
+ * 变更**全部是追加**，不搬迁任何既有数据：
+ *  + tasks: TaskItem[]（用户自己写/从平台"加入"的待办，与平台缓存完全隔离）
+ *
+ * 为什么存在 store 而不是渲染层 localStorage：
+ *  1. 托盘/提醒进程与窗口是分开的，只有主进程能同时看到；放渲染层会在窗口关闭后丢失；
+ *  2. 需要与作业/考试缓存同源备份、同源迁移；
+ *  3. 渲染进程是不可信的：所有写入都要在主进程重新校验（normalizeTasks）。
+ *
+ * 为什么不放进 assignments：见 packages/shared/src/model/task.ts 顶部说明（红线 1/3）。
+ *
+ * ══════════════════════════════════════════════════════════════════════
+ * schema v4 → v5（2026-11-27，任务清单提醒）
+ * ══════════════════════════════════════════════════════════════════════
+ * 变更**全部是追加**，且默认值必须是「关闭」：
+ *  + settings.taskReminderEnabled: boolean  （**默认 false**，用户 2026-11-27 决策）
+ *  + settings.taskThresholds:      TaskThresholdSetting[]（分钟级，默认 1天/2小时/30分/到期）
+ *
+ * ⚠️ 为什么默认关闭而不是默认开启：
+ *   装上就弹任务通知属于未经同意的行为。已有用户的 store 里没有这两个字段，
+ *   迁移时必须补 false；补 true 会让人以为「更新出了 bug」。
  */
 
 import Store from 'electron-store';
@@ -33,15 +57,19 @@ import type {
   ListItemKind,
   SessionStatus,
   SourceId,
+  TaskItem,
 } from '@dgut-deadline/shared';
+import { normalizeTasks } from '@dgut-deadline/shared';
 import {
   DEFAULT_EXAM_THRESHOLDS,
+  DEFAULT_TASK_THRESHOLDS,
   DEFAULT_THRESHOLDS,
   type ExamThresholdSetting,
+  type TaskThresholdSetting,
   type ThresholdSetting,
 } from '../../shared/thresholds.js';
 
-export const SETTINGS_SCHEMA_VERSION = 3;
+export const SETTINGS_SCHEMA_VERSION = 5;
 
 export interface AppSettings {
   /**
@@ -83,6 +111,15 @@ export interface AppSettings {
   showDemoData?: boolean;
   /** 已结束考试在列表中保留的小时数（便于回看考场/座位）。默认 24。 */
   endedExamRetentionHours?: number;
+  /**
+   * 是否对本机任务清单里的任务发提醒（v5 新增）。
+   *
+   * 用户 2026-11-27 决策：**默认不开启**。
+   * 任务清单是用户自己写的待办，装上就被通知轰炸是骚扰；开关由用户显式打开。
+   */
+  taskReminderEnabled: boolean;
+  /** 任务清单提醒阈值（分钟级）。仅在 taskReminderEnabled 为 true 时生效。 */
+  taskThresholds: TaskThresholdSetting[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -98,6 +135,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lastSyncAt: null,
   showDemoData: false,
   endedExamRetentionHours: 24,
+  // 用户 2026-11-27 决策：任务清单提醒**默认关闭**。
+  taskReminderEnabled: false,
+  taskThresholds: DEFAULT_TASK_THRESHOLDS.map((t) => ({ ...t })),
 };
 
 export interface ReminderRecord {
@@ -125,6 +165,11 @@ export interface StoreSchema {
   reminders: ReminderRecord[];
   /** 用户手动覆盖（键为 assignment.id）。一期仅作业。 */
   overrides: Record<string, { dueAt?: string | null; submissionStatus?: string; at: string }>;
+  /**
+   * 「任务清单」（v4 新增）。用户自己的待办，与平台缓存完全隔离：
+   * 勾选完成**只**改这里，绝不回写平台的 submissionStatus。
+   */
+  tasks: TaskItem[];
 }
 
 const defaults: StoreSchema = {
@@ -137,6 +182,7 @@ const defaults: StoreSchema = {
   sessions: {},
   reminders: [],
   overrides: {},
+  tasks: [],
 };
 
 /**
@@ -252,13 +298,18 @@ export class AppStore {
     this.store.set('schemaVersion', SETTINGS_SCHEMA_VERSION);
   }
 
-  /** 补齐 v3 新键（幂等；供首次启动、迁移后、以及损坏文件兜底）。 */
+  /** 补齐新版本新键（幂等；供首次启动、迁移后、以及损坏文件兜底）。 */
   private ensureNewKeys(): void {
     if (!this.store.has('exams')) {
       this.store.set('exams', { ulearning: [], hw: [] });
     }
     if (!this.store.has('lastSuccessByKind')) {
       this.store.set('lastSuccessByKind', {});
+    }
+    // v4：任务清单。旧版本没有这个键；损坏的键值（不是数组）也要修好，
+    // 否则读取时会把「读不懂」当成「没有任务」，属于把未知伪装成事实。
+    if (!Array.isArray(this.store.get('tasks'))) {
+      this.store.set('tasks', []);
     }
     const s = this.store.get('settings') as unknown as Record<string, unknown> | undefined;
     if (s && typeof s === 'object') {
@@ -270,6 +321,17 @@ export class AppStore {
       if (typeof s['examSyncEnabled'] !== 'boolean') {
         // 只在字段缺失时补默认值，不覆盖用户已保存的选择。
         s['examSyncEnabled'] = DEFAULT_SETTINGS.examSyncEnabled;
+        dirty = true;
+      }
+      // v5：任务清单提醒。只在**字段缺失**时补默认值。
+      // 关键：默认必须是 false（用户 2026-11-27 决策）——补成 true 就等于
+      // 升级后立刻开始弹任务通知，属于未经同意的行为。
+      if (typeof s['taskReminderEnabled'] !== 'boolean') {
+        s['taskReminderEnabled'] = false;
+        dirty = true;
+      }
+      if (!Array.isArray(s['taskThresholds']) || (s['taskThresholds'] as unknown[]).length === 0) {
+        s['taskThresholds'] = DEFAULT_TASK_THRESHOLDS.map((t) => ({ ...t }));
         dirty = true;
       }
       if (dirty) this.store.set('settings', s as unknown as AppSettings);
@@ -288,6 +350,13 @@ export class AppStore {
     }
     if (!Array.isArray(out.examThresholds) || out.examThresholds.length === 0) {
       out.examThresholds = DEFAULT_EXAM_THRESHOLDS.map((t) => ({ ...t }));
+    }
+    // v5 兜底：老 store 没有这两个字段时走默认（开关恒为关闭）。
+    if (typeof out.taskReminderEnabled !== 'boolean') {
+      out.taskReminderEnabled = false;
+    }
+    if (!Array.isArray(out.taskThresholds) || out.taskThresholds.length === 0) {
+      out.taskThresholds = DEFAULT_TASK_THRESHOLDS.map((t) => ({ ...t }));
     }
     return out;
   }
@@ -406,6 +475,37 @@ export class AppStore {
   /** @deprecated 用 clearRemindersForItem；保留以兼容既有调用。 */
   clearRemindersForAssignment(source: SourceId, assignmentId: string): void {
     this.clearRemindersForItem(`${source}:${assignmentId}`);
+  }
+
+  // ── 覆盖 ────────────────────────────────────────────────────
+
+  // ── 任务清单（v4）────────────────────────────────────────────
+  //
+  // 与平台缓存的边界（红线 1/3）：
+  //  · 这里的 done 是「我自己做完了」，**不是**平台的提交状态；
+  //  · 任何写操作都不得触碰 assignments / exams；
+  //  · 从平台「加入」只复制标题/课程/截止时间，之后两边各走各的（平台改期不会覆盖用户清单）。
+
+  /**
+   * 读取任务清单。
+   *
+   * 读取时也过一遍 normalizeTasks：磁盘可能被手工改坏、或被旧版写过半条数据，
+   * 归一化保证 UI 永远拿到形状正确的条目（而不是渲染时崩在某个 undefined 上）。
+   */
+  getTasks(): TaskItem[] {
+    return normalizeTasks(this.store.get('tasks'));
+  }
+
+  /**
+   * 整体替换任务清单（UI 每次增删改都提交全量）。
+   *
+   * 为什么用全量而不是增量命令：任务数量上限只有 500，全量提交让
+   * 「渲染层状态」与「磁盘状态」天然一致，不会出现增量指令丢一条导致两边长期分叉。
+   */
+  setTasks(list: unknown): TaskItem[] {
+    const normalized = normalizeTasks(list);
+    this.store.set('tasks', normalized);
+    return normalized;
   }
 
   // ── 覆盖 ────────────────────────────────────────────────────

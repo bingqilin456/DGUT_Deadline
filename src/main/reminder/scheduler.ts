@@ -104,14 +104,23 @@ export class ReminderScheduler {
 
     const inQuiet = isInQuietHours(nowMs, settings.quietHours);
 
-    const planned = planReminders(items, {
-      nowMs,
-      thresholdsHours: settings.thresholds,
-      examThresholds: settings.examThresholds,
-      notifyUnknownStatus: settings.notifyUnknownStatus,
-      firedKeys,
-      quietHours: settings.quietHours,
-    });
+    // 任务清单提醒（用户 2026-11-27 决策）：**默认关闭**。
+    // 关闭时不传 tasks —— 既省计算，也保证这条路径不可能产出任何提醒。
+    const taskRemindersOn = settings.taskReminderEnabled === true;
+
+    const planned = planReminders(
+      items,
+      {
+        nowMs,
+        thresholdsHours: settings.thresholds,
+        examThresholds: settings.examThresholds,
+        taskThresholds: taskRemindersOn ? settings.taskThresholds : [],
+        notifyUnknownStatus: settings.notifyUnknownStatus,
+        firedKeys,
+        quietHours: settings.quietHours,
+      },
+      taskRemindersOn ? { tasks: this.store.getTasks() } : {},
+    );
 
     const result: DispatchResult = { fired: 0, suppressed: { quiet: 0, unsupported: 0, duplicate: 0 } };
 
@@ -232,15 +241,22 @@ export class ReminderScheduler {
     const settings = this.store.getSettings();
     const nowMs = this.now();
     const firedKeys = new Set(this.store.getReminders().map((r) => r.key));
-    return planReminders(this.store.getAllListItems(), {
-      nowMs,
-      thresholdsHours: settings.thresholds,
-      examThresholds: settings.examThresholds,
-      notifyUnknownStatus: settings.notifyUnknownStatus,
-      firedKeys,
-      quietHours: settings.quietHours,
-    });
+    const taskRemindersOn = settings.taskReminderEnabled === true;
+    return planReminders(
+      this.store.getAllListItems(),
+      {
+        nowMs,
+        thresholdsHours: settings.thresholds,
+        examThresholds: settings.examThresholds,
+        taskThresholds: taskRemindersOn ? settings.taskThresholds : [],
+        notifyUnknownStatus: settings.notifyUnknownStatus,
+        firedKeys,
+        quietHours: settings.quietHours,
+      },
+      taskRemindersOn ? { tasks: this.store.getTasks() } : {},
+    );
   }
 }
 
 export type { SourceId };
+

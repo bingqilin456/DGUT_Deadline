@@ -58,6 +58,7 @@ describe('真实 store 副本迁移（本机有数据时）', () => {
     // 真实 store 是 v2（没有 examSyncEnabled 字段），迁移应补成默认的 true
     expect(store.getSettings().examSyncEnabled).toBe(true);
     // 迁移后版本号
-    expect(JSON.parse(readFileSync(copy, 'utf8')).schemaVersion).toBe(3);
+    expect(JSON.parse(readFileSync(copy, 'utf8')).schemaVersion).toBe(5);
   });
 });
+

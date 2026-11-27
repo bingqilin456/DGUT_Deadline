@@ -59,6 +59,9 @@ temp-screenshots/
 !/docs/screenshots/fluent-590.png
 !/docs/screenshots/fluent-light.png
 !/docs/screenshots/fluent-settings.png
+!/docs/screenshots/checklist-dark.png
+!/docs/screenshots/checklist-light.png
+!/docs/screenshots/checklist-900.png
 /docs/acceptance-report.json
 
 # 本地恢复、临时修补脚本（不属于应用源码）
@@ -75,3 +78,4 @@ temp-screenshots/
 .DS_Store
 Thumbs.db
 desktop.ini
+

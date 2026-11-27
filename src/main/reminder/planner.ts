@@ -16,9 +16,9 @@
  * 所以升级不需要清理历史 reminders，也不会重放旧通知。
  */
 
-import type { Assignment, ExamItem, ListItem, SubmissionStatus } from '@dgut-deadline/shared';
-import { dueToMs, isExamItem } from '@dgut-deadline/shared';
-import type { ExamThresholdSetting, ThresholdSetting } from '@shared/thresholds';
+import type { Assignment, ExamItem, ListItem, SubmissionStatus, TaskItem } from '@dgut-deadline/shared';
+import { dueToMs, isExamItem, taskDueMs } from '@dgut-deadline/shared';
+import type { ExamThresholdSetting, TaskThresholdSetting, ThresholdSetting } from '@shared/thresholds';
 
 export interface ReminderThreshold {
   hours: number;
@@ -28,7 +28,7 @@ export interface PlannedReminder {
   key: string;
   assignmentId: string;
   /** 实体类型：决定文案与「打开」行为的差异。 */
-  kind: 'homework' | 'exam';
+  kind: 'homework' | 'exam' | 'task';
   source: string;
   title: string;
   courseName: string | null;
@@ -64,6 +64,13 @@ export interface PlanContext {
   thresholdsHours: number[] | ThresholdSetting[];
   /** 考试阈值（分钟级）。缺省时不做考试提醒。 */
   examThresholds?: readonly ExamThresholdSetting[];
+  /**
+   * 任务清单阈值（分钟级）。缺省 / 空数组时**不做**任务提醒。
+   *
+   * 注意：这里没有「开关」——开关的判断在调用方（scheduler 读 settings.taskReminderEnabled），
+   * 未开启时甚至不会把 tasks 传进来。planner 保持纯逻辑，不读设置。
+   */
+  taskThresholds?: readonly TaskThresholdSetting[];
   /** 是否对 unknown 状态给出低确定性提醒。 */
   notifyUnknownStatus: boolean;
   /** 已触发过的键集合（幂等去重）。 */
@@ -124,11 +131,16 @@ export function shouldSuppress(status: SubmissionStatus): boolean {
  *  - startsAt 缺失（@nostart 兜底项）=> 不提醒。
  *  - 参加状态恒 unknown => 一律**不抑制**（不能因"不知道交没交"就漏考）。
  *  - 以场次为单位，同一场考试可有多个提醒（不同 offset）。
+ *
+ * 任务清单（`opts.tasks`）：
+ *  - 任务不是 `ListItem`（判别联合只收作业/考试），因此从 opts 单独传入，
+ *    而不是放宽 ListItem —— 那会让 kind 的穷尽检查失效。
+ *  - 未开启开关时调用方不传 tasks，这里自然什么都不产出。
  */
 export function planReminders(
   items: readonly ListItem[],
   ctx: PlanContext,
-  opts: { graceMs?: number } = {},
+  opts: { graceMs?: number; tasks?: readonly TaskItem[] } = {},
 ): PlannedReminder[] {
   const graceMs = opts.graceMs ?? 24 * 60 * 60 * 1000; // 过期超过 24h 不再补提醒
   const out: PlannedReminder[] = [];
@@ -141,7 +153,85 @@ export function planReminders(
     }
   }
 
+  // 任务阈值缺失 ⇒ 整块跳过（默认关闭时就是这条路径，零额外计算）。
+  if (ctx.taskThresholds && ctx.taskThresholds.length > 0) {
+    for (const t of opts.tasks ?? []) {
+      out.push(...planTaskReminders(t, ctx, graceMs));
+    }
+  }
+
   return out.sort((x, y) => y.fireAtMs - x.fireAtMs);
+}
+
+/**
+ * 任务清单的幂等键。
+ *
+ * 前缀 `task:` 是**刻意**的：
+ *  - `clearRemindersForItem` 用 `${itemId}:` 前缀匹配，而任务 id 形如 `tabc123`，
+ *    与作业 `hw:5841`、考试 `ulearning:exam:9001@...` 都不互相前缀；
+ *  - 这里再加一层 `task:` 让键空间彻底独立，绝不吃掉作业/考试的提醒记录。
+ *
+ * 含到期时刻：改期 ⇒ 键变 ⇒ 旧键失效，改期后会按新时间重新提醒（ADR-007）。
+ */
+export function taskReminderKey(t: TaskItem, dueMsAtPlan: number, minutesBefore: number): string {
+  return `task:${t.id}:${dueMsAtPlan}:${minutesBefore}`;
+}
+
+/**
+ * 任务清单提醒。
+ *
+ * 规则：
+ *  - 已完成的任务不提醒（本地 done 是唯一事实来源）。
+ *  - 没有日期 ⇒ 不提醒；只有日期没有时刻 ⇒ **只对 >=1 天的阈值提醒**
+ *    （同作业 duePrecision='date' 的规则：不知道几点，就不能声称"还剩 30 分钟"）。
+ *  - 逾期超过 graceMs 不补发。
+ */
+function planTaskReminders(
+  t: TaskItem,
+  ctx: PlanContext,
+  graceMs: number,
+): PlannedReminder[] {
+  const out: PlannedReminder[] = [];
+  if (t.done) return out;
+  const thresholds = ctx.taskThresholds ?? [];
+  if (thresholds.length === 0) return out;
+
+  const dueMs = taskDueMs(t);
+  if (dueMs === null) return out;
+
+  const onlyDate = t.dueTime === null;
+
+  for (const cfg of thresholds) {
+    if (!cfg.enabled) continue;
+
+    // 只有日期时，小于 1 天的阈值无法定位到具体时刻 —— 跳过（不猜）。
+    if (onlyDate && cfg.minutesBefore < 1440) continue;
+
+    const fireAtMs = dueMs - cfg.minutesBefore * 60_000;
+    if (fireAtMs > ctx.nowMs) continue;
+    if (ctx.nowMs - dueMs > graceMs) continue;
+
+    const key = taskReminderKey(t, dueMs, cfg.minutesBefore);
+    if (ctx.firedKeys.has(key)) continue;
+
+    out.push({
+      key,
+      assignmentId: t.id,
+      kind: 'task',
+      source: 'manual',
+      title: t.title,
+      courseName: t.courseName,
+      // 只有日期时传日期键（文案据此不显示 00:00），有时刻时传真实 ISO。
+      dueAt: t.dueTime === null ? t.dueDate : new Date(dueMs).toISOString(),
+      thresholdHours: 0,
+      thresholdMinutes: cfg.minutesBefore,
+      fireAtMs,
+      // 本地任务的时间是用户自己填的，不存在"状态未知"，因此恒为确定语气。
+      certainty: 'definite',
+      urgent: cfg.urgent === true,
+    });
+  }
+  return out;
 }
 
 /** 作业提醒（改造前逻辑，逐条保持语义不变）。 */
@@ -292,6 +382,10 @@ export function reminderText(r: PlannedReminder): { title: string; body: string 
     return examReminderText(r, due);
   }
 
+  if (r.kind === 'task') {
+    return taskReminderText(r);
+  }
+
   if (r.certainty === 'needs_check') {
     return {
       title: '请核对作业状态',
@@ -351,3 +445,44 @@ function examReminderText(r: PlannedReminder, at: string): { title: string; body
     body: `${name} ${isEnd ? '结束' : '开考'}：${at}。`,
   };
 }
+
+/**
+ * 任务清单文案。
+ *
+ * 措辞刻意与作业区分：
+ *  - 作业说「截止 / 提交」，任务说「到期 / 该做了」——任务完成与否只是本机记录，
+ *    用「提交」会让人以为要交到平台上（红线：不暗示任何平台动作）。
+ *  - `dueAt` 可能是纯日期键（`YYYY-MM-DD`，来自 only-date 任务），此时不显示 00:00，
+ *    只说日期本身，避免伪造一个时刻。
+ */
+function taskReminderText(r: PlannedReminder): { title: string; body: string } {
+  const name = `「${r.title}」${r.courseName ? `（${r.courseName}）` : ''}`;
+  const m = r.thresholdMinutes;
+  const hasTime = !!r.dueAt && r.dueAt.includes('T');
+
+  const when = hasTime && r.dueAt
+    ? new Date(r.dueAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+    : r.dueAt ?? '时间未知';
+
+  if (m === 0) {
+    return {
+      title: hasTime ? '任务到时间了' : '任务的日期到了',
+      body: `${name} 预定在 ${when} 完成。`,
+    };
+  }
+
+  const span = m % 1440 === 0 ? `${m / 1440} 天` : m % 60 === 0 ? `${m / 60} 小时` : `${m} 分钟`;
+
+  if (r.urgent) {
+    return {
+      title: `⚠️ ${span}后到期`,
+      body: `${name} 计划在 ${when} 完成，别忘了。`,
+    };
+  }
+
+  return {
+    title: `任务还有 ${span} 到期`,
+    body: `${name} 计划在 ${when} 完成。`,
+  };
+}
+

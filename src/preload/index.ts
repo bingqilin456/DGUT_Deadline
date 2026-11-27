@@ -3,7 +3,7 @@
  */
 
 import { contextBridge, ipcRenderer } from 'electron';
-import type { SourceId } from '@dgut-deadline/shared';
+import type { SourceId, TaskItem } from '@dgut-deadline/shared';
 import type { AppSnapshot, IpcApi, SettingsDto } from '../shared/ipc.js';
 
 const api: IpcApi = {
@@ -15,6 +15,7 @@ const api: IpcApi = {
   exportDiagnostics: () => ipcRenderer.invoke('app:exportDiagnostics'),
   testNotification: () => ipcRenderer.invoke('app:testNotification'),
   diagnoseSource: (source: SourceId) => ipcRenderer.invoke('app:diagnoseSource', source),
+  saveTasks: (tasks: TaskItem[]) => ipcRenderer.invoke('app:saveTasks', tasks),
   onSnapshot: (cb: (snap: AppSnapshot) => void) => {
     const listener = (_e: unknown, snap: AppSnapshot): void => cb(snap);
     ipcRenderer.on('app:snapshot', listener);

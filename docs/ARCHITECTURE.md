@@ -68,6 +68,41 @@
 | "空"与"失败"严格区分 | `SyncOutcome` 是 discriminated union：`empty` vs `failed` |
 | 并发同步不重复请求 | `SyncEngine.running` 复用同一个 Promise |
 
+### 任务清单（v4/v5，与平台数据完全隔离）
+
+`
+用户在清单页增删改
+  → TaskChecklistView 本地即时生效（不等 IPC 往返）
+  → toPlainTasks()：JSON 脱壳，把 Vue Proxy 变成可克隆纯数据
+  → window.dgut.saveTasks(tasks)          ← IPC
+      → 主进程 normalizeTasks()：丢坏条目 / 截断 / 去重 id
+      → store.setTasks()                  → 只写 store.tasks
+      → broadcast() + 返回新快照           → UI 以主进程结果为准
+`
+
+任务提醒（默认关闭）：
+
+`
+ReminderScheduler.dispatch()
+  → settings.taskReminderEnabled ? { tasks: store.getTasks() } : {}    ← 关闭时零计算
+  → planReminders(items, { taskThresholds }, opts)
+      → planTaskReminders()：已完成跳过 / 无日期跳过 / 只有日期只做 >=1 天
+`
+
+| 不变式 | 实现位置 |
+|---|---|
+| **本地勾选完成绝不回写平台提交状态** | `store.setTasks` 只写 `tasks`；`app-store.tasks.test.ts` + `checklist-e2e.mjs` 双向断言 |
+| 只有日期时不得补 23:59 | 时间拆成 `dueDate` + `dueTime`（后者可为 null）；`task.test.ts` 显式断言 `dueMs ≠ 23:59` |
+| 从平台「加入」只复制数据，不建立双向绑定 | 存 `linkedItemId` 仅用于展示来源徽标 |
+| 渲染进程不可信 | 主进程对每次提交重新 `normalizeTasks`，返回真实落盘结果而不是回显入参 |
+| **任务提醒默认关闭** | `taskReminderEnabled` 默认 false；关闭时 scheduler 不传 tasks |
+| 只有日期的任务只做 >=1 天提醒 | `planTaskReminders` 里 `onlyDate && minutesBefore < 1440` 跳过 |
+
+> ⚠️ **踩过的坑**：`ref([])` 里的对象是 Vue 的 Proxy，而 `contextBridge` 的对齐克隆
+> （structuredClone）**不支持 Proxy**，会抛 `An object could not be cloned.`。
+> 由此产生的症状极隐蔽：界面正常、toast 正常，只有数据没落盘。
+> 任何过 IPC 的响应式数据都必须先脱壳（本项目用 JSON 往返）。
+
 ## 4. 安全设计
 
 ### Electron 侧
@@ -136,3 +171,4 @@ webPreferences: {
 | 打包后 Edge 路径差异 | 无法启动浏览器 | 显式探测两个标准路径 + 明确错误提示 |
 | 无头模式被平台识别 | 登录失败 | 登录一律用 headed 模式 |
 | Electron 打包后 preload 格式 | preload 加载失败 | 强制输出 CJS `index.js`（已修复并验证） |
+

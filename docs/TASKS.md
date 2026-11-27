@@ -130,6 +130,39 @@
 
 ---
 
+## 阶段 6：任务清单与任务提醒（2026-11-26 / 11-27）
+
+用户需求：「加一个精美的任务清单功能」（11-26）；「加入提醒，让用户可以自行选择是否开启，默认不开启」（11-27）。
+原型归档：`docs/prototype/task-checklist.html`（单文件、无外部资源、可直接双击）。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| 6.1 | HTML 原型（分组台账 / 今日刻度 / 来自平台 / 完成动画） | ✅ | `docs/prototype/task-checklist.html`，1180/900/760/480 四档截图核对 |
+| 6.2 | 用户验收原型 | ✅ | 2026-11-26 用户回复「可以就这样接进去」 |
+| 6.3 | 领域模型（`TaskItem` / 分组 / 剩余文案 / 归一化） | ✅ | `packages/shared/src/model/task.ts` + 39 单测 |
+| 6.4 | store schema v3 → v4（新增 `tasks`，纯追加） | ✅ | `src/main/store/app-store.ts`；迁移测试断言旧数据零变化 |
+| 6.5 | IPC `app:saveTasks`（全量提交 + 主进程重新归一化） | ✅ | `src/shared/ipc.ts`、`src/main/index.ts`、preload 白名单 |
+| 6.6 | Vue 界面（清单页 / 任务行 / 编辑对话框 / 右侧栏） | ✅ | `src/renderer/src/components/Task*` |
+| 6.7 | 视图逻辑单测（筛选 / 分组折叠 / 平台候选） | ✅ | `src/renderer/src/logic/task-view.test.ts`（30 条） |
+| 6.8 | 端到端（`scripts/checklist-e2e.mjs`） | ✅ | 20/20 PASS，含「本地完成不改平台提交状态」红线断言 |
+| 6.9 | 旧 UI 回归（`scripts/fluent-ui-e2e.mjs`） | ✅ | 6/6 PASS，原有列表页行为逐条不变 |
+| 6.10 | 任务提醒阈值（分钟级，独立一套） | ✅ | `src/shared/thresholds.ts` 的 `TaskThresholdSetting` + `normalizeTaskThresholds` |
+| 6.11 | 任务提醒默认**关闭** + 设置页开关 | ✅ | `settings.taskReminderEnabled = false`；迁移测试断言「绝不补成 true」 |
+| 6.12 | planner / scheduler 接线 | ✅ | `planTaskReminders` + `taskReminderKey`；关闭时不传 tasks、零计算 |
+| 6.13 | 任务提醒单测 | ✅ | `src/main/reminder/task-planner.test.ts`（19 条） |
+| 6.14 | schema v4 → v5 迁移 | ✅ | 只追加两个设置字段；迁移测试 2 条 |
+
+### 这一阶段修掉的真实缺陷
+
+| 缺陷 | 表现 | 根因 | 修复 |
+|---|---|---|---|
+| Vue 响应式对象过不了 IPC 桥 | 点「勾选/新建」后界面一切正常，**实际一条都没存**（重开就没了） | `ref()` 里的对象是 Proxy，`contextBridge` 用 structuredClone 克隆时抛 `An object could not be cloned.`；错误被 toast 吃掉 | 提交前 `JSON.parse(JSON.stringify(...))` 脱壳，见 `TaskChecklistView.vue` 的 `toPlainTasks` |
+| 0 子任务的行加不进第一条子任务 | 行内没有入口，永远打不开子任务区 | 原型只给了「子任务 0/0」按钮，而它只在**已有**子任务时渲染 | 标题行加悬停显示的「＋子任务」入口，`TaskRow.vue` |
+| 全局按钮继承 UA 深灰底 | 「已完成」分组头在深色主题下露出一块深灰方块 | `main.css` 只覆盖了 `.btn`，原生 `<button>` 默认 `background: buttonface` | 全局 `button { background: none; border: 0; }` 基线 |
+| `reminder-e2e.mjs` 因环境变量假失败 | 报 "does not provide an export named 'BrowserWindow'" | 该脚本漏了 `delete env.ELECTRON_RUN_AS_NODE`（项目已知坑） | 补上删除语句 |
+
+---
+
 ## 当前阻塞项
 
 | # | 阻塞 | 性质 | 说明 |

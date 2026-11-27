@@ -91,12 +91,14 @@ function makeV2Store(opts: { hwCount?: number; includeThresholdsHours?: boolean 
   return dir;
 }
 
-describe('AppStore 迁移 v2 → v3', () => {
-  it('版本号升到 3', () => {
+describe('AppStore 迁移 v2 → v5', () => {
+  it('版本号升到 5', () => {
     const store = new AppStore(makeV2Store());
-    expect(SETTINGS_SCHEMA_VERSION).toBe(3);
+    expect(SETTINGS_SCHEMA_VERSION).toBe(5);
     const raw = JSON.parse(readFileSync(store.path, 'utf8'));
-    expect(raw.schemaVersion).toBe(3);
+    expect(raw.schemaVersion).toBe(5);
+    // v4 新增的任务清单：老用户升级后是空清单，而不是 undefined
+    expect(raw.tasks).toEqual([]);
   });
 
   it('【关键】旧作业缓存一条不少，且全部补上 kind=homework', () => {
@@ -202,15 +204,80 @@ describe('AppStore 迁移 v2 → v3', () => {
     expect(store.getAssignments('hw').every((a) => a.kind === 'homework')).toBe(true);
   });
 
-  it('全新空目录：直接写 v3，新键齐全', () => {
+  it('全新空目录：直接写 v5，新键齐全', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dgut-migrate-empty-'));
     const store = new AppStore(dir);
     const raw = JSON.parse(readFileSync(store.path, 'utf8'));
-    expect(raw.schemaVersion).toBe(3);
+    expect(raw.schemaVersion).toBe(5);
     expect(raw.exams).toEqual({ ulearning: [], hw: [] });
+    expect(raw.tasks).toEqual([]);
     // 默认开启考试同步（用户 2026-11-11 决策）
     expect(raw.settings.examSyncEnabled).toBe(true);
+    // 【关键】任务清单提醒默认关闭（用户 2026-11-27 决策）
+    expect(raw.settings.taskReminderEnabled).toBe(false);
     expect(store.getSettings().examThresholds.length).toBe(4);
+    expect(store.getSettings().taskThresholds.length).toBe(4);
+  });
+
+  it('v3 → v4：已有数据原封不动，只追加空的 tasks', () => {
+    const dir = makeV2Store({ hwCount: 2 });
+    const store = new AppStore(dir); // 先升到 v5
+    store.setTasks([{ id: 'mine', title: '我自己写的任务', dueDate: '2026-11-28' }]);
+    const beforeHw = store.getAssignments('hw');
+
+    // 把版本号改回 3，模拟从 v3 升级上来
+    const raw = JSON.parse(readFileSync(store.path, 'utf8'));
+    raw.schemaVersion = 3;
+    delete raw.tasks;
+    writeFileSync(store.path, JSON.stringify(raw, null, 2), 'utf8');
+
+    const upgraded = new AppStore(dir);
+    expect(upgraded.getTasks()).toEqual([]);
+    expect(upgraded.getAssignments('hw')).toEqual(beforeHw);
+    expect(JSON.parse(readFileSync(store.path, 'utf8')).schemaVersion).toBe(5);
+  });
+
+  it('tasks 键被写坏（不是数组）时修成空数组，而不是当成"读到了任务"', () => {
+    const dir = makeV2Store({ hwCount: 1 });
+    const raw = JSON.parse(readFileSync(join(dir, 'dgut-deadline.json'), 'utf8'));
+    raw.schemaVersion = 5;
+    raw.tasks = { oops: true };
+    writeFileSync(join(dir, 'dgut-deadline.json'), JSON.stringify(raw, null, 2), 'utf8');
+
+    const store = new AppStore(dir);
+    expect(store.getTasks()).toEqual([]);
+    expect(Array.isArray(JSON.parse(readFileSync(store.path, 'utf8')).tasks)).toBe(true);
+  });
+
+  it('【关键】v4 → v5：任务提醒开关**默认关闭**，阈值走默认', () => {
+    const dir = makeV2Store({ hwCount: 1 });
+    const before = new AppStore(dir);
+    const raw = JSON.parse(readFileSync(before.path, 'utf8'));
+    // 模拟 v4 用户的设置：完全没有 taskReminderEnabled / taskThresholds 两个字段
+    raw.schemaVersion = 4;
+    delete raw.settings.taskReminderEnabled;
+    delete raw.settings.taskThresholds;
+    writeFileSync(before.path, JSON.stringify(raw, null, 2), 'utf8');
+
+    const store = new AppStore(dir);
+    const s = store.getSettings();
+    // 补成 false，绝不能补成 true —— 那等于升级后立刻开始弹任务通知
+    expect(s.taskReminderEnabled).toBe(false);
+    expect(s.taskThresholds.map((t) => t.minutesBefore)).toEqual([1440, 120, 30, 0]);
+    expect(JSON.parse(readFileSync(store.path, 'utf8')).schemaVersion).toBe(5);
+  });
+
+  it('迁移不覆盖用户已显式打开的任务提醒开关', () => {
+    const dir = makeV2Store({ hwCount: 1 });
+    const first = new AppStore(dir);
+    first.setSettings({ taskReminderEnabled: true });
+    const raw = JSON.parse(readFileSync(first.path, 'utf8'));
+    // 模拟"用户打开后，又从 v4 升上来"的边界
+    raw.schemaVersion = 4;
+    writeFileSync(first.path, JSON.stringify(raw, null, 2), 'utf8');
+
+    const store = new AppStore(dir);
+    expect(store.getSettings().taskReminderEnabled).toBe(true);
   });
 });
 

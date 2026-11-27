@@ -67,7 +67,15 @@
 | **考试按 `endsAt` 判过期**，进行中不得被默认隐藏 | `filter.test.ts` + `item-view.test.ts` |
 | **考试失败不得影响作业缓存**，反之亦然 | `sync-engine.test.ts` + `app-store.migration.test.ts` |
 | **v2 缓存迁移后一条不少且补 `kind='homework'`** | `app-store.migration.test.ts` + `app-store.realdata.test.ts` |
+| **v3 → v4 迁移只追加 `tasks`，平台缓存零变化** | `app-store.migration.test.ts`「v3 → v4」用例 |
+| **v4 → v5 迁移补 `taskReminderEnabled = false`，绝不补成 true** | `app-store.migration.test.ts`「v4 → v5」用例 |
 | **分类按接口来源，不按标题** | 无标题正则（代码中 grep 不到） |
+| **本地任务勾选完成，绝不回写平台提交状态** | `app-store.tasks.test.ts` + `checklist-e2e.mjs` |
+| **任务只有日期时 `dueTime` 必须为 null，不补 23:59** | `task.test.ts`（断言 `dueMs ≠ 23:59`）+ `task-view.test.ts` |
+| **只有日期的任务只做 >=1 天的提醒，不猜时刻** | `task-planner.test.ts` |
+| **任务提醒默认关闭**，关闭时不传 tasks、零计算 | `task-planner.test.ts`「核心」用例 + `app-store.migration.test.ts` |
+| **写任务清单不得触碰 `assignments` / `exams` / `reminders`** | `app-store.tasks.test.ts` |
+| **过 IPC 的响应式数据必须先脱壳**（Vue Proxy 不能被 structuredClone） | `TaskChecklistView.vue` 的 `toPlainTasks`；见 `docs/ARCHITECTURE.md` §3 |
 
 ## 6. 开发命令
 
@@ -87,9 +95,13 @@ node scripts/smoke.mjs        # 无头启动验证（检查主进程/渲染进�
 node scripts/ui-shot.mjs      # 截图主窗口
 node scripts/e2e-ui.mjs       # 用真实采集数据渲染并断言 UI
 node scripts/exam-e2e.mjs     # 考试接入端到端（合成夹具，验证接线非接口真实性）
+node scripts/checklist-e2e.mjs  # 任务清单端到端（隔离数据、不发网络请求）
 node scripts/probe-lms-exam.mjs  # 只读探针：拿考试列表真实响应形状（需登录态）
 ```
 
+> ⚠️ 跑脚本前先清环境：`$env:NODE_OPTIONS=''; Remove-Item Env:ELECTRON_RUN_AS_NODE`
+> —— 否则会看到「does not provide an export named 'BrowserWindow'」这类假故障。
+>
 > ⚠️ 本机 shell 存在 `NODE_OPTIONS=--require worker-events.cjs`，会污染 Electron 启动。
 > 脚本中已显式置空 `NODE_OPTIONS`。
 >
@@ -145,8 +157,22 @@ DGUT 优学院是**单主机 + 路径前缀**，不是「一子系统一子域�
   `answerTimes >= 1` 为 `submitted`（显示「已交卷 X/Y」，悬停可见 `subjective + objective` 得分，并抑制后续提醒），
   `answerTimes === 0` 为 `not_submitted`（显示「未交卷 0/Y」），字段缺失时保守置 `unknown`（显示「参加状态未知」）。
   证据见 `investigation/lms/exam-probe-result.json` 与 `docs/PLATFORM_FINDINGS.md` §3.10。
+- ✅ **「只登录一次」**（2026-11-24）：两个平台共用一份浏览器 profile，
+  首次登录后靠 `CASTGC` 长期票据（实测约 2 周）自动免密续期，**不保存任何密码**。
+  详见 `docs/PLATFORM_FINDINGS.md` §3.11，验证脚本 `scripts/one-login-e2e.mjs`。
 - ⏳ 提醒引擎、托盘、系统通知：代码骨架已就绪，**尚未做实机验证**。
 - ⏳ NSIS 安装包：**尚未制作**。
+
+### 任务清单（2026-11-26 接入，2026-11-27 接入提醒）
+
+- 第三个 Tab「任务清单」：用户自己写的待办 + 从平台「加入」的截止时间。
+- 与平台数据**完全隔离**：勾选完成只改 `store.tasks`，不回写任何平台状态（见 §5 不变量）。
+- schema 升到 **v5**：v3→v4 追加 `tasks`，v4→v5 追加 `taskReminderEnabled`/`taskThresholds`，旧数据零迁移。
+- 领域模型 `packages/shared/src/model/task.ts`；UI `src/renderer/src/components/Task*`。
+- 原型归档 `docs/prototype/task-checklist.html`（单文件，可双击体验）。
+- 端到端 `scripts/checklist-e2e.mjs` 20/20 PASS。
+- **任务提醒默认关闭**（用户 2026-11-27 决策）：用户在「设置 → 任务清单提醒」显式打开才生效；
+  只有日期没有时刻的任务只做「提前 1 天及以上」提醒（不猜时刻）；已完成任务不提醒。
 
 ### 作业 / 考试的分类口径（用户 2026-11-11 决策）
 
@@ -155,3 +181,6 @@ DGUT 优学院是**单主机 + 路径前缀**，不是「一子系统一子域�
 ⇒ `kind` 由**接口来源**决定，**不由标题内容决定**。
 叫「期末考试」但来自作业接口的条目就是 `kind='homework'`，继续用作业模型与作业文案。
 **禁止**按标题正则（`期末|期中|测验|考试`）推断条目性质。
+
+
+

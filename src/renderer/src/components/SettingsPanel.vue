@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { SettingsDto } from '../../../shared/ipc';
-import { describeExamThreshold, type ExamThresholdSetting } from '../../../shared/thresholds';
+import { describeExamThreshold, describeTaskThreshold, type ExamThresholdSetting, type TaskThresholdSetting } from '../../../shared/thresholds';
 import DiagnosticPanel from './DiagnosticPanel.vue';
 
 const props = defineProps<{ settings: SettingsDto }>();
@@ -162,6 +162,74 @@ function setExamSync(e: Event): void {
 function setRetention(e: Event): void {
   const v = Number((e.target as HTMLInputElement).value);
   if (Number.isFinite(v) && v >= 0) emit('update', { endedExamRetentionHours: Math.floor(v) });
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// 任务清单提醒（v5，默认关闭）
+// ──────────────────────────────────────────────────────────────────────
+
+/** 按提前量降序展示：越早提醒的排前面（与 enabledTaskThresholds 顺序一致）。 */
+const taskThresholds = computed(() =>
+  [...(props.settings.taskThresholds ?? [])].sort((a, b) => b.minutesBefore - a.minutesBefore),
+);
+
+/** 新增任务阈值时的临时输入。 */
+const newTaskMinutes = ref('');
+
+function setTaskReminderEnabled(enabled: boolean): void {
+  emit('update', { taskReminderEnabled: enabled });
+}
+
+function patchTaskThresholds(next: TaskThresholdSetting[]): void {
+  emit('update', { taskThresholds: next });
+}
+
+function toggleTaskEnabled(t: TaskThresholdSetting, enabled: boolean): void {
+  patchTaskThresholds(
+    taskThresholds.value.map((x) => (x.minutesBefore === t.minutesBefore ? { ...x, enabled } : x)),
+  );
+}
+
+function toggleTaskUrgent(t: TaskThresholdSetting, urgent: boolean): void {
+  patchTaskThresholds(
+    taskThresholds.value.map((x) => (x.minutesBefore === t.minutesBefore ? { ...x, urgent } : x)),
+  );
+}
+
+function removeTaskThreshold(t: TaskThresholdSetting): void {
+  // 至少留一条，避免用户误删到空、之后完全不提醒却毫无察觉
+  if (taskThresholds.value.length <= 1) return;
+  patchTaskThresholds(taskThresholds.value.filter((x) => x.minutesBefore !== t.minutesBefore));
+}
+
+/**
+ * 新增任务阈值。
+ *
+ * 只接受非负整数分钟（上限 30 天，与主进程 normalizeTaskThresholds 一致）；
+ * 负值（到期之后提醒）无意义，直接拒绝。
+ */
+function addTaskThreshold(): void {
+  const raw = newTaskMinutes.value.trim();
+  if (raw === '') return;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    newTaskMinutes.value = '';
+    return;
+  }
+  const minutes = Math.round(n);
+  if (minutes < 0 || minutes > 30 * 1440) {
+    newTaskMinutes.value = '';
+    return;
+  }
+  if (taskThresholds.value.some((x) => x.minutesBefore === minutes)) {
+    newTaskMinutes.value = '';
+    return;
+  }
+  patchTaskThresholds([
+    ...taskThresholds.value,
+    { minutesBefore: minutes, enabled: true, urgent: minutes <= 60 },
+  ]);
+  newTaskMinutes.value = '';
 }
 </script>
 
@@ -337,6 +405,91 @@ function setRetention(e: Event): void {
         「考试同步失败」并保留上次数据，<b>不会</b>伪装成「0 场考试」。
         考试接口尚未用真实响应验证，若你发现读到的考试不对，可先关闭此项只保留作业提醒。
       </span>
+    </div>
+
+    <!-- ──────────────────────────────────────────────────────────────
+         任务清单提醒（v5）
+         默认关闭：任务清单是用户自己写的待办，装上就弹通知属于骚扰。
+         ────────────────────────────────────────────────────────────── -->
+    <div class="field">
+      <span class="label">任务清单提醒</span>
+      <input
+        type="checkbox"
+        :checked="settings.taskReminderEnabled === true"
+        @change="setTaskReminderEnabled(($event.target as HTMLInputElement).checked)"
+      />
+      <span>对「任务清单」里自己写的任务也发提醒</span>
+      <span class="hint">
+        <b>默认关闭</b>。打开后，带截止时间的任务会按下面配置的阈值提醒；
+        只有日期没有时刻的任务<b>只做「提前 1 天及以上」的提醒</b>（不知道几点，就不猜几点）；
+        已完成的任务不会提醒。勾选完成只影响本机清单，不会改变平台上的提交状态。
+      </span>
+    </div>
+
+    <div v-if="settings.taskReminderEnabled === true" class="field" style="display: block">
+      <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap">
+        <span class="label" style="width: auto">任务清单的提醒时间</span>
+        <span class="hint" style="padding-left: 0">
+          以任务自己的到期时刻为锚点。勾选「强制」的项<b>不受静默时段限制</b>。
+        </span>
+      </div>
+
+      <table class="threshold-table">
+        <thead>
+          <tr>
+            <th style="width: 140px">提醒时间</th>
+            <th style="width: 70px">启用</th>
+            <th style="width: 90px">强制弹出</th>
+            <th>说明</th>
+            <th style="width: 60px"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="t in taskThresholds" :key="t.minutesBefore">
+            <td><strong>{{ describeTaskThreshold(t) }}</strong></td>
+            <td>
+              <input
+                type="checkbox"
+                :checked="t.enabled"
+                @change="toggleTaskEnabled(t, ($event.target as HTMLInputElement).checked)"
+              />
+            </td>
+            <td>
+              <input
+                type="checkbox"
+                :checked="t.urgent"
+                :disabled="!t.enabled"
+                @change="toggleTaskUrgent(t, ($event.target as HTMLInputElement).checked)"
+              />
+            </td>
+            <td class="muted-sm">
+              <span v-if="!t.enabled">已关闭，不会提醒</span>
+              <span v-else-if="t.urgent">强提醒（弹窗 + 任务栏闪烁，不受静默时段限制）</span>
+              <span v-else>普通提醒（静默时段内不弹）</span>
+            </td>
+            <td>
+              <button class="link" :disabled="taskThresholds.length <= 1" @click="removeTaskThreshold(t)">
+                删除
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div style="display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap">
+        <span class="muted-sm">新增：</span>
+        <input
+          v-model="newTaskMinutes"
+          type="number"
+          min="0"
+          max="43200"
+          placeholder="提前分钟数"
+          style="width: 130px"
+          @keyup.enter="addTaskThreshold"
+        />
+        <span class="muted-sm">分钟前（0 = 到期时；负值无意义，已禁止）</span>
+        <button class="btn btn-sm" @click="addTaskThreshold">添加</button>
+      </div>
     </div>
 
     <div class="field">

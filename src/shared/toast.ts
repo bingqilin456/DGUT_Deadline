@@ -21,8 +21,8 @@ export interface ToastItem {
   courseName: string | null;
   assignmentTitle: string;
   thresholdHours: number;
-  /** 实体类型：作业 / 考试（决定徽标与措辞）。 */
-  kind: 'homework' | 'exam';
+  /** 实体类型：作业 / 考试 / 本地任务（决定徽标与措辞）。 */
+  kind: 'homework' | 'exam' | 'task';
 }
 
 /** preload 通过 contextBridge 暴露给弹窗页面的 API。 */

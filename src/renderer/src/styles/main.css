@@ -85,7 +85,14 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 button, input, select { font: inherit; }
-button { cursor: pointer; }
+/**
+ * 按钮样式基线：清掉浏览器默认的灰底/边框/内边距。
+ *
+ * 为什么要全局清：本项目所有按钮都由各自的 class 定义外观（.btn / .tab / .chip …），
+ * 而 UA 默认的 `buttonface` 底色在深色主题下会露出一块深灰方块（任务清单的
+ * 「已完成」分组头就踩到了）。清零后未写样式的按钮是"透明的"，不会突然冒出一块底色。
+ */
+button { cursor: pointer; background: none; border: 0; padding: 0; color: inherit; }
 button, input, select { transition: background-color 120ms, border-color 120ms; }
 button:disabled { cursor: not-allowed; opacity: .48; }
 input:disabled, select:disabled { opacity: .55; }

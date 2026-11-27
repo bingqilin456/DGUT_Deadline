@@ -21,7 +21,7 @@ import { buildSnapshot } from './ipc/snapshot.js';
 import { detectEdge } from './browser/session.js';
 import { ReminderScheduler } from './reminder/scheduler.js';
 import { ToastManager } from './reminder/toast-manager.js';
-import { normalizeExamThresholds, normalizeThresholds } from '../shared/thresholds.js';
+import { normalizeExamThresholds, normalizeTaskThresholds, normalizeThresholds } from '../shared/thresholds.js';
 import { isAllowedDetailUrl } from '@dgut-deadline/shared';
 
 let mainWindow: BrowserWindow | null = null;
@@ -271,6 +271,14 @@ function registerIpc(): void {
       const v = Math.max(0, Math.min(24 * 30, Math.floor(patch['endedExamRetentionHours'] as number)));
       safe['endedExamRetentionHours'] = v;
     }
+    // v5：任务清单提醒开关与阈值。渲染进程不可信，这里重新归一化。
+    if (typeof patch['taskReminderEnabled'] === 'boolean') {
+      safe['taskReminderEnabled'] = patch['taskReminderEnabled'];
+    }
+    if (Array.isArray(patch['taskThresholds'])) {
+      const normalized = normalizeTaskThresholds(patch['taskThresholds']);
+      if (normalized.length) safe['taskThresholds'] = normalized;
+    }
     if (typeof patch['syncIntervalMinutes'] === 'number') {
       const v = Math.max(0, Math.min(24 * 60, Math.floor(patch['syncIntervalMinutes'] as number)));
       safe['syncIntervalMinutes'] = v;
@@ -314,6 +322,21 @@ function registerIpc(): void {
       }
     }
     store.setSettings(safe);
+    await broadcast();
+    return buildSnapshot(store, engine);
+  });
+
+  /**
+   * 保存任务清单（v4）。
+   *
+   * 渲染进程不可信：这里**重新归一化**一遍（丢坏条目、截断、去重 id），
+   * 以主进程写下的结果为准返回快照，避免渲染层以为"存进去了"其实被丢弃。
+   *
+   * 注意：只写 store.tasks，绝不触碰 assignments / exams —— 用户勾选"我完成了"
+   * 不是平台提交状态（红线 1/3）。
+   */
+  ipcMain.handle('app:saveTasks', async (_e, raw: unknown) => {
+    store.setTasks(raw);
     await broadcast();
     return buildSnapshot(store, engine);
   });

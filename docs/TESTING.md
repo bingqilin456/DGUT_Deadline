@@ -585,3 +585,82 @@ node scripts/e2e-ui.mjs
   2. `src/renderer/src/logic/item-view.test.ts`：`attendanceBadge` 显示「已交卷 X/Y」「已交卷 X次」「未交卷 0/Y」「未交卷」与悬停得分说明。
   3. `src/renderer/src/logic/filter.test.ts` + `src/main/reminder/exam-planner.test.ts`：按 `submitted` / `not_submitted` / `unknown` 筛选考试场次；已交过 1 次卷（`attendance='submitted'`）的考试自动抑制后续提醒。
 - **全量检查**：`npm run typecheck`、`npm test`（15 文件 / 383 项通过）、`npm run build`、`node scripts/exam-e2e.mjs` 通过。
+
+---
+
+## 16. 任务清单与任务提醒（2026-11-26 / 11-27）
+
+### 16.1 单元测试
+
+新增 4 个测试文件，共 **99 条**：
+
+| 文件 | 条数 | 覆盖 |
+|---|---|---|
+| `packages/shared/src/model/task.test.ts` | 39 | 日期/时刻表示、分组边界、剩余文案、今日进度、刻度点、`normalizeTasks` 容错 |
+| `src/main/store/app-store.tasks.test.ts` | 11 | store v4 读写、脏数据容错、**写任务不影响平台缓存** |
+| `src/renderer/src/logic/task-view.test.ts` | 30 | 筛选语义、分组折叠、平台候选（排除已提交）、时间精度剥离 |
+| `src/main/reminder/task-planner.test.ts` | 19 | 任务提醒默认关闭、只有日期不猜时刻、已完成/无日期跳过、改期键失效 |
+
+全量：`npx vitest run` → **19 文件 / 483 项全部通过**；`npm run typecheck` / `npm run build` 通过。
+
+重点断言（红线级）：
+
+| 断言 | 位置 |
+|---|---|
+| 只有日期时 `dueMs` **不是** 23:59，且当天不判逾期 | `task.test.ts`「只有日期时，dueMs 落在该日 00:00」+「深夜也不算逾期」 |
+| 平台 `duePrecision='date'` 加入清单后 `dueTime === null` | `task-view.test.ts` + `checklist-e2e.mjs` |
+| `setTasks` 后 `assignments` / `exams` / `reminders` 逐字段不变 | `app-store.tasks.test.ts` |
+| 本地 `done` 不污染平台 `submissionStatus` | `app-store.tasks.test.ts` |
+| 已提交/已交卷的条目不进「来自平台」候选 | `task-view.test.ts` |
+| **任务提醒默认关闭**；关闭时不传 tasks | `task-planner.test.ts` |
+| **v4 → v5 迁移补 `false`，绝不补 `true`** | `app-store.migration.test.ts` |
+| 只有日期的任务只做 `>=1 天` 的提醒 | `task-planner.test.ts` |
+
+### 16.2 端到端（`node scripts/checklist-e2e.mjs`）
+
+隔离 userData + 合成夹具 + 屏幕构建（先 `npm run build`），**不发任何网络请求**：
+
+```
+20/20 PASS
+  任务清单 Tab 可进入 / 空状态有明确文案
+  快速添加落盘：今天 + 时刻为 null（未补 23:59）
+  勾选完成 → 重开页面仍在「已完成」（真落盘）
+  0 子任务的行可以加第一个子任务
+  子任务可勾选（1/2）/ 可收起，数据不丢
+  编辑 / 删除 + 撤销
+  「来自平台」候选排除已提交条目
+  【红线】本地完成不改平台提交状态
+  【关键】任务提醒默认关闭（v4 → v5 迁移后仍是 false）
+  任务提醒开关可打开/关闭，阈值表随之出现
+  1180 / 900 / 590 宽度无溢出、无控件越界
+  无渲染进程异常
+```
+
+### 16.3 旧 UI 回归
+
+`node scripts/fluent-ui-e2e.mjs` → **6/6 PASS**；`scripts/exam-e2e.mjs` → PASS；
+`scripts/reminder-e2e.mjs` → PASS（同时修掉了它漏删 `ELECTRON_RUN_AS_NODE` 的假失败）；
+`scripts/smoke.mjs` → PASS。
+
+### 16.4 本阶段发现并修复的真实缺陷
+
+1. **IPC 桥克隆失败（最隐蔽）**
+   `ref([])` 里的对象是 Vue Proxy；`contextBridge` 用 structuredClone 克隆时抛
+   `An object could not be cloned.`。症状：界面和 toast 全都正常，**一条数据都没存**。
+   定位方式：给 `window.dgut.saveTasks` 打桩计数，发现调用数为 0 —— 说明异常在调用前就发生了，
+   再用裸 `Proxy` 直调 IPC 复现。修复：提交前 JSON 脱壳。
+
+2. **0 子任务的行加不进第一条子任务**
+   原型只在「已有子任务」时渲染展开按钮，导致空任务永远打不开子任务区。
+   修复：标题行加悬停显示的「＋子任务」入口（触屏下常显）。
+
+3. **原生 `<button>` 继承 UA 深灰底**
+   深色主题下「已完成」分组头露出一块深灰方块。原因是 `main.css` 只覆盖了 `.btn`。
+   修复：全局 `button { background: none; border: 0; }` 基线。
+
+### 16.5 已知限制（明确声明）
+
+- 任务提醒**默认关闭**，需要用户在设置里显式打开；关闭时任务完全不参与提醒计算。
+- 只有日期没有时刻的任务**只做提前 1 天及以上的提醒**（不知道几点，就不猜几点）。
+- 清单不跨设备同步（本应用无账号体系，这是刻意的红线）。
+- 从平台加入的任务与平台条目**不联动**：平台改期不会更新清单，清单完成也不改平台状态。

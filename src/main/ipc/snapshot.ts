@@ -134,6 +134,8 @@ export async function buildSnapshot(store: AppStore, engine: SyncEngine): Promis
       theme: settings.theme,
       showDemoData: demoMode,
       endedExamRetentionHours: endedRetentionHours,
+      taskReminderEnabled: settings.taskReminderEnabled,
+      taskThresholds: settings.taskThresholds,
     },
     lastSyncAt: settings.lastSyncAt,
     syncing: engine.isRunning,
@@ -141,5 +143,8 @@ export async function buildSnapshot(store: AppStore, engine: SyncEngine): Promis
     allFailed: demoMode ? false : failed.length === sources.length && failed.length > 0,
     browserReady: edge.available,
     demoMode,
+    // 任务清单与平台数据无关，演示模式下也照常返回用户真实清单
+    // （演示模式只演示「平台抓到了什么」，不该把用户自己写的待办也变成假的）。
+    tasks: store.getTasks(),
   };
 }

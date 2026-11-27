@@ -7,17 +7,46 @@ import AssignmentTable from './components/AssignmentTable.vue';
 import FilterBar from './components/FilterBar.vue';
 import SettingsPanel from './components/SettingsPanel.vue';
 import SourceStatus from './components/SourceStatus.vue';
+import TaskChecklistView from './components/TaskChecklistView.vue';
 import { DEFAULT_FILTER, applyFilter, type FilterState } from './logic/filter';
 import { examPhase } from './logic/item-view';
 
 const snap = ref<AppSnapshot | null>(null);
 const loading = ref(true);
 const syncing = ref(false);
-const tab = ref<'list' | 'settings'>('list');
+/**
+ * 默认落在「作业列表」：那是本应用的主线（提醒我有什么要交）。
+ * 任务清单是第二页，不与既有首屏行为抢位置（既有 UI 回归脚本也依赖列表页先出现）。
+ */
+const tab = ref<'checklist' | 'list' | 'settings'>('list');
 const nowMs = ref(Date.now());
 const errorMsg = ref<string | null>(null);
 /** 筛选状态。默认：只看未截止 + 截止最近在前。 */
 const filter = ref<FilterState>({ ...DEFAULT_FILTER });
+
+/* ── 轻提示（带一个可选动作，用于「撤销」）────────────────── */
+interface ToastState {
+  message: string;
+  actionLabel?: string;
+  action?: () => void;
+}
+const toast = ref<ToastState | null>(null);
+let toastTimer: number | undefined;
+
+function showToast(message: string, actionLabel?: string, action?: () => void): void {
+  toast.value = { message, actionLabel, action };
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toast.value = null;
+  }, 5200);
+}
+
+function runToastAction(): void {
+  const t = toast.value;
+  toast.value = null;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  t?.action?.();
+}
 
 /** 筛选后要显示的作业。 */
 const visibleAssignments = computed(() =>
@@ -190,6 +219,7 @@ onMounted(async () => {
 onUnmounted(() => {
   unsubscribe?.();
   if (clock) window.clearInterval(clock);
+  if (toastTimer) window.clearTimeout(toastTimer);
 });
 </script>
 
@@ -204,6 +234,7 @@ onUnmounted(() => {
       </div>
       <nav v-if="snap && !loading" class="tabs" aria-label="主导航">
         <button class="tab" :class="{ active: tab === 'list' }" :aria-current="tab === 'list' ? 'page' : undefined" @click="tab = 'list'">作业列表</button>
+        <button class="tab" :class="{ active: tab === 'checklist' }" :aria-current="tab === 'checklist' ? 'page' : undefined" @click="tab = 'checklist'">任务清单</button>
         <button class="tab" :class="{ active: tab === 'settings' }" :aria-current="tab === 'settings' ? 'page' : undefined" @click="tab = 'settings'">设置</button>
       </nav>
       <span class="spacer" />
@@ -298,6 +329,13 @@ onUnmounted(() => {
           </div>
         </template>
 
+        <TaskChecklistView
+          v-else-if="tab === 'checklist'"
+          :snap="snap"
+          :now-ms="nowMs"
+          @toast="showToast"
+        />
+
         <SettingsPanel
           v-else
           :settings="snap.settings"
@@ -307,5 +345,43 @@ onUnmounted(() => {
         />
       </template>
     </main>
+
+    <!-- 轻提示：删除/加入平台任务后可撤销。不阻塞操作，5 秒后自动消失。 -->
+    <div v-if="toast" class="app-toast" role="status" aria-live="polite">
+      <span class="app-toast-msg">{{ toast.message }}</span>
+      <button v-if="toast.actionLabel" class="app-toast-action" type="button" @click="runToastAction">
+        {{ toast.actionLabel }}
+      </button>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.app-toast {
+  position: fixed;
+  right: 22px;
+  bottom: 20px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(420px, calc(100vw - 44px));
+  padding: 10px 12px 10px 14px;
+  border-radius: 8px;
+  background: var(--panel-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--brand);
+  box-shadow: 0 18px 48px #00000059, 0 2px 8px #00000033;
+  font-size: 12.5px;
+}
+.app-toast-msg { min-width: 0; overflow-wrap: anywhere; }
+.app-toast-action {
+  flex: 0 0 auto;
+  color: var(--brand);
+  font-weight: 600;
+  font-size: 12px;
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.app-toast-action:hover { text-decoration: underline; }
+</style>
