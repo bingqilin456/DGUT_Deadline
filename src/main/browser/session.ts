@@ -31,6 +31,18 @@ export interface BrowserSessionOptions {
 }
 
 /**
+ * Edge 持久化会话启动参数。
+ * `--restore-last-session` 让 Chromium 恢复上次关闭时的页面与会话 Cookie，
+ * 减少服务端会话 Cookie 在应用重启后被丢弃而导致的重复登录。
+ */
+export const EDGE_PERSISTENT_ARGS = [
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-features=msEdgeSidebarV2',
+  '--restore-last-session',
+] as const;
+
+/**
  * 探测本机是否可用 Microsoft Edge。
  * 不抛错，返回结构化结果供 UI 展示。
  */
@@ -88,11 +100,7 @@ export class BrowserSession {
           channel: 'msedge',
           headless: this.opts.headless ?? false,
           viewport: this.opts.viewport ?? { width: 1360, height: 900 },
-          args: [
-            '--no-first-run',
-            '--no-default-browser-check',
-            '--disable-features=msEdgeSidebarV2',
-          ],
+          args: [...EDGE_PERSISTENT_ARGS],
           // 明确不注入任何学校页面可访问的 Node 能力
           javaScriptEnabled: true,
         });
