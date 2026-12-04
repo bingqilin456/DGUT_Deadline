@@ -42,6 +42,12 @@ export const EDGE_PERSISTENT_ARGS = [
   '--restore-last-session',
 ] as const;
 
+/** 判断 Playwright 是否报告了用户已关闭页面、上下文或浏览器。 */
+export function isBrowserClosedError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /Target (?:page, )?context or browser has been closed|Target closed|browser has been closed/i.test(message);
+}
+
 /**
  * 探测本机是否可用 Microsoft Edge。
  * 不抛错，返回结构化结果供 UI 展示。
@@ -104,6 +110,9 @@ export class BrowserSession {
           // 明确不注入任何学校页面可访问的 Node 能力
           javaScriptEnabled: true,
         });
+        ctx.on('close', () => {
+          if (this.context === ctx) this.context = null;
+        });
         this.context = ctx;
         this.lastActivityAt = Date.now();
         return ctx;
@@ -131,23 +140,31 @@ export class BrowserSession {
    * @param preferHost 期望的站点主机名（如 hw.dgut.edu.cn）
    */
   async getPage(preferHost?: string): Promise<Page> {
-    const ctx = await this.ensureContext();
-    const pages = ctx.pages();
-    this.lastActivityAt = Date.now();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ctx = await this.ensureContext();
+      try {
+        const pages = ctx.pages();
+        this.lastActivityAt = Date.now();
 
-    if (preferHost && pages.length > 0) {
-      const hit = pages.find((p) => {
-        try {
-          return p.url().includes(preferHost);
-        } catch {
-          return false;
+        if (preferHost && pages.length > 0) {
+          const hit = pages.find((p) => {
+            try {
+              return p.url().includes(preferHost);
+            } catch {
+              return false;
+            }
+          });
+          if (hit) return hit;
         }
-      });
-      if (hit) return hit;
-    }
 
-    if (pages.length > 0) return pages[0]!;
-    return ctx.newPage();
+        if (pages.length > 0) return pages[0]!;
+        return await ctx.newPage();
+      } catch (err) {
+        if (!isBrowserClosedError(err) || attempt === 1) throw err;
+        if (this.context === ctx) this.context = null;
+      }
+    }
+    throw new BrowserUnavailableError('无法重新建立 Microsoft Edge 会话。');
   }
 
   /** 当前所有页面（诊断用）。 */
