@@ -23,6 +23,7 @@ import { ReminderScheduler } from './reminder/scheduler.js';
 import { ToastManager } from './reminder/toast-manager.js';
 import { normalizeExamThresholds, normalizeTaskThresholds, normalizeThresholds } from '../shared/thresholds.js';
 import { isAllowedDetailUrl } from '@dgut-deadline/shared';
+import { CredentialVault } from './auth/credentials.js';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -32,10 +33,11 @@ const store = new AppStore();
 const userData = app.getPath('userData');
 const profileRoot = join(userData, 'browser-profile');
 mkdirSync(profileRoot, { recursive: true });
+const credentialVault = new CredentialVault();
 
 const sources = new Map<SourceId, HwAssignmentSource | UlearningAssignmentSource>([
-  ['hw', new HwAssignmentSource({ userDataDir: join(profileRoot, 'hw') })],
-  ['ulearning', new UlearningAssignmentSource({ userDataDir: join(profileRoot, 'ulearning') })],
+  ['hw', new HwAssignmentSource({ userDataDir: join(profileRoot, 'hw'), getCredentials: () => credentialVault.load() })],
+  ['ulearning', new UlearningAssignmentSource({ userDataDir: join(profileRoot, 'ulearning'), getCredentials: () => credentialVault.load() })],
 ]);
 
 const engine = new SyncEngine(store, sources);
@@ -219,6 +221,24 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('app:getSnapshot', async () => buildSnapshot(store, engine));
+
+  ipcMain.handle('app:getCredentialStatus', async () => ({ configured: credentialVault.hasCredentials() }));
+
+  ipcMain.handle('app:saveCredentials', async (_e, input: unknown) => {
+    if (!input || typeof input !== 'object') throw new Error('凭证格式无效');
+    const raw = input as Record<string, unknown>;
+    if (typeof raw['username'] !== 'string' || typeof raw['password'] !== 'string') {
+      throw new Error('账号和密码格式无效');
+    }
+    credentialVault.save({ username: raw['username'], password: raw['password'] });
+    await broadcast();
+    return { configured: true };
+  });
+
+  ipcMain.handle('app:clearCredentials', async () => {
+    credentialVault.clear();
+    return { configured: false };
+  });
 
   ipcMain.handle('app:syncNow', async () => {
     await engine.syncAll();

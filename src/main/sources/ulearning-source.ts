@@ -66,6 +66,7 @@ import {
   type ListOptions,
 } from '@dgut-deadline/shared';
 import { BrowserSession, detectEdge } from '../browser/session.js';
+import { fillLoginForm, type LoginCredentials } from '../browser/login-form.js';
 import { RateLimiter } from './rate-limit.js';
 import {
   LmsExamParseError,
@@ -138,12 +139,15 @@ export class UlearningAssignmentSource implements AssignmentSource {
   private readonly limiter = new RateLimiter();
   private lastSuccessAt: string | null = null;
 
-  constructor(opts: { userDataDir: string; headless?: boolean }) {
+  constructor(opts: { userDataDir: string; headless?: boolean; getCredentials?: () => LoginCredentials | null }) {
+    this.getCredentials = opts.getCredentials;
     this.session = new BrowserSession({
       userDataDir: opts.userDataDir,
       headless: opts.headless ?? false,
     });
   }
+
+  private readonly getCredentials?: () => LoginCredentials | null;
 
   async connect(): Promise<SessionStatus> {
     const edge = await detectEdge();
@@ -181,6 +185,8 @@ export class UlearningAssignmentSource implements AssignmentSource {
     const target = resolveLmsLoginTarget(curUrl);
     if (target) {
       await this.safeGoto(page, target);
+      const credentials = this.getCredentials?.();
+      if (credentials) await fillLoginForm(page, credentials);
     }
 
     // ②b 原本停在 LMS 页面上但会话无效（含图1「网络错误」页）：
@@ -215,6 +221,8 @@ export class UlearningAssignmentSource implements AssignmentSource {
     // ⑤ 仍不可用：确保用户眼前是**能登录的页面**，而不是 404 或「网络错误」页。
     if (!safeUrl(page).includes('application.dgut.edu.cn')) {
       await this.safeGoto(page, PORTAL_LOGIN);
+      const credentials = this.getCredentials?.();
+      if (credentials) await fillLoginForm(page, credentials);
     }
     return {
       source: SOURCE,

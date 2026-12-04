@@ -5,7 +5,8 @@
  * "稳健、支持原子写入和版本迁移的本地存储"。
  *
  * 安全约定：
- *  - 只存课程/作业/考试缓存、设置、提醒记录；绝不存密码。
+ *  - 只存课程/作业/考试缓存、设置、提醒记录；登录凭证由独立的 CredentialVault 使用
+ *    Electron safeStorage 加密保存，不进入本 store。
  *  - 浏览器会话由 Playwright 的 userDataDir 独立管理，不写入本 store。
  *  - 文件位于 app.getPath('userData')，不入 Git。
  *

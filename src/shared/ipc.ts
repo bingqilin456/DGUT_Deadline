@@ -119,6 +119,10 @@ export type IpcChannel =
   | 'app:diagnoseSource'
   | 'app:saveTasks';
 
+export interface CredentialStatusDto {
+  configured: boolean;
+}
+
 /** 通知能力诊断结果。 */
 export interface NotificationDiag {
   /** 系统是否支持通知。 */
@@ -169,6 +173,9 @@ export interface IpcApi {
    * 返回保存后的真实状态（以主进程结果为准，渲染层不要假设"我传什么就存什么"）。
    */
   saveTasks(tasks: TaskItem[]): Promise<AppSnapshot>;
+  getCredentialStatus(): Promise<CredentialStatusDto>;
+  saveCredentials(credentials: { username: string; password: string }): Promise<CredentialStatusDto>;
+  clearCredentials(): Promise<CredentialStatusDto>;
   /** 订阅同步状态变化。 */
   onSnapshot(cb: (snap: AppSnapshot) => void): () => void;
 }

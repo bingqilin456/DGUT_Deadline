@@ -16,6 +16,10 @@ const api: IpcApi = {
   testNotification: () => ipcRenderer.invoke('app:testNotification'),
   diagnoseSource: (source: SourceId) => ipcRenderer.invoke('app:diagnoseSource', source),
   saveTasks: (tasks: TaskItem[]) => ipcRenderer.invoke('app:saveTasks', tasks),
+  getCredentialStatus: () => ipcRenderer.invoke('app:getCredentialStatus'),
+  saveCredentials: (credentials: { username: string; password: string }) =>
+    ipcRenderer.invoke('app:saveCredentials', credentials),
+  clearCredentials: () => ipcRenderer.invoke('app:clearCredentials'),
   onSnapshot: (cb: (snap: AppSnapshot) => void) => {
     const listener = (_e: unknown, snap: AppSnapshot): void => cb(snap);
     ipcRenderer.on('app:snapshot', listener);

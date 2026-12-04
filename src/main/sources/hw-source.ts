@@ -53,6 +53,7 @@ import {
   type SubmissionStatus,
 } from '@dgut-deadline/shared';
 import { BrowserSession, detectEdge } from '../browser/session.js';
+import { fillLoginForm, type LoginCredentials } from '../browser/login-form.js';
 import { RateLimiter } from './rate-limit.js';
 
 const SOURCE: SourceId = 'hw';
@@ -140,12 +141,15 @@ export class HwAssignmentSource implements AssignmentSource {
   private readonly limiter = new RateLimiter();
   private lastSuccessAt: string | null = null;
 
-  constructor(opts: { userDataDir: string; headless?: boolean }) {
+  constructor(opts: { userDataDir: string; headless?: boolean; getCredentials?: () => LoginCredentials | null }) {
+    this.getCredentials = opts.getCredentials;
     this.session = new BrowserSession({
       userDataDir: opts.userDataDir,
       headless: opts.headless ?? false,
     });
   }
+
+  private readonly getCredentials?: () => LoginCredentials | null;
 
   async connect(): Promise<SessionStatus> {
     const edge = await detectEdge();
@@ -166,6 +170,8 @@ export class HwAssignmentSource implements AssignmentSource {
     if (!current.includes(HOST)) {
       await this.safeGoto(page, `${BASE}/home`);
     }
+    const credentials = this.getCredentials?.();
+    if (credentials) await fillLoginForm(page, credentials);
     return this.checkSession();
   }
 

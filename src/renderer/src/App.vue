@@ -21,6 +21,10 @@ const syncing = ref(false);
 const tab = ref<'checklist' | 'list' | 'settings'>('list');
 const nowMs = ref(Date.now());
 const errorMsg = ref<string | null>(null);
+const credentialsConfigured = ref(true);
+const credentialUsername = ref('');
+const credentialPassword = ref('');
+const savingCredentials = ref(false);
 /** 筛选状态。默认：只看未截止 + 截止最近在前。 */
 const filter = ref<FilterState>({ ...DEFAULT_FILTER });
 
@@ -91,6 +95,37 @@ async function doLogin(source: SourceId): Promise<void> {
     await refresh();
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+async function loadCredentialStatus(): Promise<void> {
+  try {
+    credentialsConfigured.value = (await window.dgut.getCredentialStatus()).configured;
+  } catch {
+    credentialsConfigured.value = true;
+  }
+}
+
+async function saveCredentials(): Promise<void> {
+  if (!credentialUsername.value.trim() || !credentialPassword.value) {
+    errorMsg.value = '请输入账号和密码';
+    return;
+  }
+  savingCredentials.value = true;
+  errorMsg.value = null;
+  try {
+    await window.dgut.saveCredentials({
+      username: credentialUsername.value.trim(),
+      password: credentialPassword.value,
+    });
+    credentialsConfigured.value = true;
+    credentialPassword.value = '';
+    await doLogin('hw');
+    await doLogin('ulearning');
+  } catch (e) {
+    errorMsg.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    savingCredentials.value = false;
   }
 }
 
@@ -213,6 +248,7 @@ onMounted(async () => {
     applyTheme();
   });
   await refresh();
+  await loadCredentialStatus();
   clock = window.setInterval(() => (nowMs.value = Date.now()), 30_000);
 });
 
@@ -353,6 +389,27 @@ onUnmounted(() => {
         {{ toast.actionLabel }}
       </button>
     </div>
+
+    <div v-if="!credentialsConfigured" class="credential-overlay" role="dialog" aria-modal="true" aria-labelledby="credential-title">
+      <form class="credential-card" @submit.prevent="saveCredentials">
+        <h2 id="credential-title">配置平台登录</h2>
+        <p class="credential-copy">
+          请输入莞工统一认证账号和密码。应用会使用系统加密保存，并在受控 Edge 窗口中自动填写。
+          验证码、短信验证和登录按钮仍由你在浏览器中完成。
+        </p>
+        <label>
+          <span>账号</span>
+          <input v-model="credentialUsername" autocomplete="username" autofocus />
+        </label>
+        <label>
+          <span>密码</span>
+          <input v-model="credentialPassword" type="password" autocomplete="current-password" />
+        </label>
+        <button class="btn btn-primary" type="submit" :disabled="savingCredentials">
+          {{ savingCredentials ? '保存并打开登录页…' : '保存并登录' }}
+        </button>
+      </form>
+    </div>
   </div>
 </template>
 
@@ -384,4 +441,27 @@ onUnmounted(() => {
   padding: 2px 4px;
 }
 .app-toast-action:hover { text-decoration: underline; }
+.credential-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: #0b0f16aa;
+  backdrop-filter: blur(3px);
+}
+.credential-card {
+  width: min(420px, calc(100vw - 36px));
+  display: grid;
+  gap: 14px;
+  padding: 26px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel-raised);
+  box-shadow: 0 24px 80px #00000055;
+}
+.credential-card h2 { margin: 0; }
+.credential-copy { margin: 0; color: var(--text-muted); line-height: 1.55; font-size: 13px; }
+.credential-card label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
+.credential-card input { width: 100%; box-sizing: border-box; }
 </style>
