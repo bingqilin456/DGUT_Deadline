@@ -32,9 +32,11 @@ export class CredentialVault {
     const username = credentials.username.trim();
     if (!username || !credentials.password) throw new Error('账号和密码不能为空');
     const current = this.readPayload();
-    // 同一账号刷新票据时保留它；换账号必须丢弃旧账号票据，避免串号。
+    // 同一账号且密码未变才保留票据；换账号或改密码必须重新换票，避免串号。
     const ulearningAuthToken =
-      current?.username === username ? current.ulearningAuthToken : undefined;
+      current?.username === username && current.password === credentials.password
+        ? current.ulearningAuthToken
+        : undefined;
     this.writePayload({ username, password: credentials.password, ulearningAuthToken });
   }
 

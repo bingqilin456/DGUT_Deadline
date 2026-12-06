@@ -129,6 +129,12 @@ async function saveCredentials(): Promise<void> {
   }
 }
 
+function reconfigureCredentials(): void {
+  credentialUsername.value = '';
+  credentialPassword.value = '';
+  credentialsConfigured.value = false;
+}
+
 async function openAssignment(a: UiAssignment): Promise<void> {
   const r = await window.dgut.openAssignment(a.id);
   if (!r.ok) errorMsg.value = r.reason ?? '无法打开链接';
@@ -376,6 +382,7 @@ onUnmounted(() => {
           v-else
           :settings="snap.settings"
           @update="updateSettings"
+          @reconfigure-credentials="reconfigureCredentials"
           @export="exportDiag"
           @test-notification="testNotification"
         />

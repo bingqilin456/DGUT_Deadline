@@ -7,6 +7,7 @@ import DiagnosticPanel from './DiagnosticPanel.vue';
 const props = defineProps<{ settings: SettingsDto }>();
 const emit = defineEmits<{
   update: [patch: Partial<SettingsDto>];
+  reconfigureCredentials: [];
   export: [];
   testNotification: [];
 }>();
@@ -602,6 +603,15 @@ function addTaskThreshold(): void {
     </div>
 
     <DiagnosticPanel />
+
+    <div class="field">
+      <span class="label">平台账号</span>
+      <button class="btn" @click="emit('reconfigureCredentials')">重新输入账号密码</button>
+      <span class="hint">
+        密码变更或后台登录提示失效时使用。优学院会优先在后台更新票据；若平台要求验证码或短信验证，
+        再打开一次受控 Edge。
+      </span>
+    </div>
 
     <div class="field">
       <span class="label">诊断信息</span>
