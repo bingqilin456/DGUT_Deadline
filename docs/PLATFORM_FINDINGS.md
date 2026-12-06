@@ -409,6 +409,22 @@ lms / auth / application 同域共享。CAS 回跳 `appapi/cas/fromcas` 后
    `/sld/pc.html` 已永久 404，**代码中不得再出现该路径作为导航目标**
    （`resolveLmsLoginTarget()` 单测会拦住）。
 
+### 4.1 LMS 后台票据登录（2026-12-07）
+
+参考 `优学院助手/version 4 分发版/main.py` 的既有实现，确认快捷登录链路为：
+
+1. `POST https://application.dgut.edu.cn/appapi/user/login/app`
+   - form：`loginName`、`password`、`alias=application`
+   - 成功：HTTP 302，`Set-Cookie` 包含 `AUTHORIZATION`（以及 `USERINFO`）
+2. 后续 LMS 只读请求直接携带：
+   - `Authorization: <AUTHORIZATION>`
+   - `version: 1`
+3. 票据失效时再用保存的账号密码换票；后台仍失败才回退受控 Edge。
+
+本项目没有复制参考脚本的明文 `ulearning-cmd.json` 方案。账号密码和票据都通过
+Electron `safeStorage` 加密保存，票据不进入 IPC、日志、诊断或 Git。自动测试覆盖了票据复用、
+过期换票、只读请求头、无凭证失败及不启动 Edge；**真实账号的登录验收仍需在实际网络环境执行**。
+
 ---
 
 ## 5. 待用户人工完成的操作

@@ -37,7 +37,16 @@ const credentialVault = new CredentialVault();
 
 const sources = new Map<SourceId, HwAssignmentSource | UlearningAssignmentSource>([
   ['hw', new HwAssignmentSource({ userDataDir: join(profileRoot, 'hw'), getCredentials: () => credentialVault.load() })],
-  ['ulearning', new UlearningAssignmentSource({ userDataDir: join(profileRoot, 'ulearning'), getCredentials: () => credentialVault.load() })],
+  [
+    'ulearning',
+    new UlearningAssignmentSource({
+      userDataDir: join(profileRoot, 'ulearning'),
+      getCredentials: () => credentialVault.load(),
+      getStoredToken: () => credentialVault.loadUlearningToken(),
+      saveToken: (token) => credentialVault.saveUlearningToken(token),
+      clearToken: () => credentialVault.clearUlearningToken(),
+    }),
+  ],
 ]);
 
 const engine = new SyncEngine(store, sources);

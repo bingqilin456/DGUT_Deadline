@@ -11,8 +11,15 @@
  *   {"code":2001,"message":"缺少访问token"}
  * 这是前端 `init.js` 里 `$.ajaxSetup.beforeSend` 的行为，本适配器照此复现。
  *
- * ## 登录链路（四段，DGUT 特有）
- * 认证中心只信任来自应用中心 `application.dgut.edu.cn` 的请求，因此：
+ * ## 后台快捷登录（正常路径）
+ * 应用中心登录接口可直接换取域级 AUTHORIZATION 票据：
+ *   POST https://application.dgut.edu.cn/appapi/user/login/app
+ * 成功响应 302，Set-Cookie 含 AUTHORIZATION。票据和账号密码均来自用户主动配置，
+ * 由 CredentialVault 使用 Electron safeStorage 加密保存。LMS 只读 GET 直接携带
+ * `Authorization: <AUTHORIZATION>` + `version: 1`，正常同步不启动 Edge。
+ *
+ * ## Edge 回退链路（验证码 / 短信 / MFA）
+ * 后台接口不能完成平台要求的安全验证时，才打开受控 Edge：
  *   A. CAS，service 必须指向应用中心：
  *      https://auth.dgut.edu.cn/authserver/login
  *        ?service=https%3A%2F%2Fapplication.dgut.edu.cn%2Fappapi%2Fcas%2Ffromcas
@@ -21,6 +28,7 @@
  *      `Domain=.dgut.edu.cn` 的 cookie（2026-11-11 实测：CAS 回到 fromcas 后不停留
  *      在应用中心就跳 LMS，cookie 不会出现 → LMS 一直显示「登录 / 注册」）
  *   D. 域级 cookie 自动带到 lms.dgut.edu.cn，LMS 前端据 cookie 完成登录，之后才能调 API
+ *   用户完成后票据会导入加密保险箱，下次继续走后台 API。
  *
  * ## 2026-11-11 实测纠正（本文件曾经的错误假设）
  *   · `/sld/pc.html#/login`（优学院自身登录页）**整目录 404**，不能再作为登录入口；
@@ -57,6 +65,7 @@
  */
 
 import type { Assignment, ExamItem, SourceId, SessionStatus } from '@dgut-deadline/shared';
+import { existsSync } from 'node:fs';
 import {
   assignmentId,
   isAllowedDetailUrl,
@@ -67,7 +76,11 @@ import {
 } from '@dgut-deadline/shared';
 import { BrowserSession, detectEdge } from '../browser/session.js';
 import { fillLoginForm, type LoginCredentials } from '../browser/login-form.js';
-import { RateLimiter } from './rate-limit.js';
+import {
+  UlearningAuthClient,
+  UlearningAuthError,
+  isAuthenticationFailure,
+} from '../auth/ulearning-auth.js';
 import {
   LmsExamParseError,
   LmsExamSessionExpiredError,
@@ -79,28 +92,18 @@ import {
 const SOURCE: SourceId = 'ulearning';
 const BASE = 'https://lms.dgut.edu.cn';
 const HOST = 'lms.dgut.edu.cn';
+const LMS_PROBE =
+  '/courseapi/courses/students?keyword=&publishStatus=1&type=1&pn=1&ps=15&lang=zh';
 
 /** CAS 必须指向应用中心，否则不会被信任。 */
 const CAS_TO_PORTAL =
   'https://auth.dgut.edu.cn/authserver/login?service=https%3A%2F%2Fapplication.dgut.edu.cn%2Fappapi%2Fcas%2Ffromcas';
-
-/** 应用中心（融合门户）根地址。用户登录的唯一可用入口，见文件头 §登录链路。 */
-const PORTAL_HOME = 'https://application.dgut.edu.cn/';
 
 /** 应用中心登录页（实测含「校园统一身份认证登录」按钮）。 */
 const PORTAL_LOGIN = 'https://application.dgut.edu.cn/#/login';
 
 /** LMS 课程列表页（hash 路由）。 */
 const LMS_HOME = `${BASE}/courseweb/ulearning/index.html#/index/courseList`;
-
-/** LMS 官方会话失效页（实测 200；`/sld/pc.html` 已 404）。 */
-const LMS_TIMEOUT = `${BASE}/ulearning/tip/timeout.html`;
-
-/** 「网络错误，点击重新加载」= 无效 token 兜底 UI 的文案（courseweb/common/nls/public.js）。 */
-const NETWORK_ERROR_MARKERS = ['网络错误', '重新加载'];
-
-/** 维护公告页特征（2026-11 实测）；命中即判为平台维护，而非零作业。 */
-const MAINTENANCE_MARKERS = ['系统更新维护通知', '系统维护公告', '暂停服务', '正在维护'];
 
 /** 课程行（实测字段）。 */
 export interface LmsCourseRow {
@@ -136,43 +139,62 @@ export class UlearningAssignmentSource implements AssignmentSource {
   readonly supportedKinds = ['homework', 'exam'] as const;
 
   private readonly session: BrowserSession;
-  private readonly limiter = new RateLimiter();
+  private readonly silentSession: BrowserSession;
+  private readonly auth: UlearningAuthClient;
+  private readonly getStoredToken?: () => string | null;
+  private readonly saveToken?: (token: string) => void;
+  private readonly profileDir: string;
+  private nextSilentImportAt = 0;
   private lastSuccessAt: string | null = null;
 
-  constructor(opts: { userDataDir: string; headless?: boolean; getCredentials?: () => LoginCredentials | null }) {
+  constructor(opts: {
+    userDataDir: string;
+    headless?: boolean;
+    getCredentials?: () => LoginCredentials | null;
+    getStoredToken?: () => string | null;
+    saveToken?: (token: string) => void;
+    clearToken?: () => void;
+    fetchImpl?: typeof fetch;
+  }) {
     this.getCredentials = opts.getCredentials;
+    this.getStoredToken = opts.getStoredToken;
+    this.saveToken = opts.saveToken;
+    this.profileDir = opts.userDataDir;
     this.session = new BrowserSession({
       userDataDir: opts.userDataDir,
       headless: opts.headless ?? false,
+    });
+    // 仅用于“静默捞取”应用自己的持久化 Cookie，不显示窗口。
+    this.silentSession = new BrowserSession({
+      userDataDir: opts.userDataDir,
+      headless: true,
+    });
+    this.auth = new UlearningAuthClient({
+      getCredentials: () => this.getCredentials?.() ?? null,
+      getToken: () => this.getStoredToken?.() ?? null,
+      saveToken: (token) => this.saveToken?.(token),
+      clearToken: () => opts.clearToken?.(),
+      ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
     });
   }
 
   private readonly getCredentials?: () => LoginCredentials | null;
 
   async connect(): Promise<SessionStatus> {
+    const background = await this.checkSession();
+    if (background.state === 'connected' || background.state === 'platform_maintenance') {
+      return background;
+    }
+    if (background.state === 'network_blocked' || background.state === 'error') {
+      return background;
+    }
+
     const edge = await detectEdge();
+    if (!edge.available) return background;
     const now = new Date().toISOString();
-    if (!edge.available) {
-      return {
-        source: SOURCE,
-        state: 'error',
-        message: edge.reason,
-        lastSuccessAt: this.lastSuccessAt,
-        lastAttemptAt: now,
-        requiresUserAction: true,
-      };
-    }
 
-    // 优先复用已登录的页面，避免把用户登录好的标签页覆盖掉
+    // 后台票据登录没有成功，才由用户明确点击「登录」打开可见 Edge。
     const page = await this.session.getPage(HOST);
-
-    // ① 先探活：已登录就绝不再导航（也不去碰任何登录页）。
-    //    【关键】必须用 isValidToken 判有效，不能只看「cookie 是否存在」——
-    //    陈旧/失效的 AUTHORIZATION 会让 LMS 渲染「网络错误」，但状态栏可能还显示已登录。
-    const current = await this.checkSession({ skipNavigation: true });
-    if (current.state === 'connected' || current.state === 'platform_maintenance') {
-      return current;
-    }
 
     const curUrl = safeUrl(page);
     const loc = classifyLmsLocation(curUrl);
@@ -215,7 +237,13 @@ export class UlearningAssignmentSource implements AssignmentSource {
       await this.completeSsoIfPossible(page, 15_000);
     }
 
-    const after = await this.checkSession({ skipNavigation: true });
+    const browserToken = await this.readAuthCookie(page);
+    if (browserToken && this.persistToken(browserToken)) {
+      const after = await this.checkSession();
+      if (after.state === 'connected') return after;
+    }
+
+    const after = await this.checkSession();
     if (after.state === 'connected') return after;
 
     // ⑤ 仍不可用：确保用户眼前是**能登录的页面**，而不是 404 或「网络错误」页。
@@ -321,25 +349,38 @@ export class UlearningAssignmentSource implements AssignmentSource {
     }
   }
 
-  /**
-   * 用 LMS 官方探活接口校验 token 是否有效（无副作用）。
-   *
-   * 实测：`GET /courseapi/users/isValidToken/<token>` 返回裸 `true` / `false`（HTTP 200）。
-   * 依据 `model/User.js` 的 `judgeToken()`，LMS 前端自己也是这么判的。
-   */
-  private async isTokenValid(
-    page: Awaited<ReturnType<BrowserSession['getPage']>>,
-    token: string,
-  ): Promise<boolean> {
-    const r = await this.lmsGet(page, `/courseapi/users/isValidToken/${encodeURIComponent(token)}`);
-    if (r.status !== 200) return false;
-    // 响应可能是裸布尔，也可能是被包装过的 JSON；两种都认。
-    if (r.body === true) return true;
-    if (typeof r.body === 'object' && r.body !== null) {
-      const v = (r.body as { data?: unknown }).data;
-      return v === true;
+  /** 把手动登录后浏览器里的票据导入系统加密保险箱，避免下次再开窗口。 */
+  private persistToken(token: string): boolean {
+    if (!this.saveToken) return false;
+    try {
+      this.saveToken(token);
+      this.auth.reloadStoredToken();
+      return true;
+    } catch {
+      return false;
     }
-    return false;
+  }
+
+  /**
+   * 仅在用户此前主动打开过 Edge 时读取应用自己的受控会话。
+   * 这里绝不读取日常浏览器，也绝不因为定时同步而启动 Edge。
+   */
+  private async importBrowserTokenIfAvailable(): Promise<boolean> {
+    if (!this.session.isRunning && Date.now() < this.nextSilentImportAt) return false;
+    try {
+      const session = this.session.isRunning ? this.session : this.silentSession;
+      if (session === this.silentSession && !existsSync(this.profileDir)) return false;
+      const page = await session.getPage(HOST);
+      const token = await this.readAuthCookie(page);
+      if (token) return this.persistToken(token);
+      if (session === this.silentSession) this.nextSilentImportAt = Date.now() + 10 * 60_000;
+      return false;
+    } catch {
+      if (!this.session.isRunning) this.nextSilentImportAt = Date.now() + 10 * 60_000;
+      return false;
+    } finally {
+      if (!this.session.isRunning) await this.silentSession.close();
+    }
   }
 
   /** 容错导航 */
@@ -364,53 +405,24 @@ export class UlearningAssignmentSource implements AssignmentSource {
     return false;
   }
 
-  async checkSession(opts: { skipNavigation?: boolean } = {}): Promise<SessionStatus> {
+  /**
+   * 检查优学院登录态。
+   *
+   * 正常路径是后台用加密保存的账号密码续期票据，不启动 Edge；只有用户主动
+   * 打开过受控浏览器时，才顺带导入其中的新票据。定时同步不会拉起窗口。
+   */
+  async checkSession(): Promise<SessionStatus> {
     const now = new Date().toISOString();
-    if (!this.session.isRunning) {
-      return {
-        source: SOURCE,
-        state: 'needs_login',
-        message: '受控 Edge 尚未启动。点击「登录」后才会打开浏览器并尝试恢复会话。',
-        lastSuccessAt: this.lastSuccessAt,
-        lastAttemptAt: now,
-        requiresUserAction: true,
-      };
-    }
     try {
-      const page = await this.session.getPage(HOST);
-
-      if (!opts.skipNavigation) {
-        const current = safeUrl(page);
-        const onCas = current.includes('auth.dgut.edu.cn');
-        const onPortal = current.includes('application.dgut.edu.cn');
-        if (!onCas && !onPortal) {
-          await this.ensureOrigin(page, BASE, LMS_HOME);
-        }
+      let res: Awaited<ReturnType<UlearningAuthClient['get']>>;
+      try {
+        res = await this.auth.get(LMS_PROBE);
+      } catch (err) {
+        if (!(err instanceof UlearningAuthError) || err.kind !== 'needs_login') throw err;
+        // 后台换票被验证码/MFA 拦住时，再导入用户刚刚在受控 Edge 中完成登录的票据。
+        if (!(await this.importBrowserTokenIfAvailable())) throw err;
+        res = await this.auth.get(LMS_PROBE);
       }
-
-      const maintenance = await this.detectMaintenance(page);
-      if (maintenance) {
-        return {
-          source: SOURCE,
-          state: 'platform_maintenance',
-          message: '优学院当前处于系统维护状态，请等待平台恢复后再同步。',
-          lastSuccessAt: this.lastSuccessAt,
-          lastAttemptAt: now,
-          requiresUserAction: true,
-        };
-      }
-
-      const cur = safeUrl(page);
-      if (cur.includes('auth.dgut.edu.cn') || cur.includes('application.dgut.edu.cn')) {
-        return needsLogin(this.lastSuccessAt, now);
-      }
-
-      // 用真实 API 判定登录态（LMS 需要 Authorization 头，不是仅靠 cookie）
-      // 【实测】ps 必须 >= 页面实际使用的值；ps=1 会让服务端抛 NPE（500）。
-      const res = await this.lmsGet(
-        page,
-        '/courseapi/courses/students?keyword=&publishStatus=1&type=1&pn=1&ps=15&lang=zh',
-      );
       if (res.status === 401 || res.status === 403) {
         return needsLogin(this.lastSuccessAt, now);
       }
@@ -424,25 +436,27 @@ export class UlearningAssignmentSource implements AssignmentSource {
           requiresUserAction: true,
         };
       }
-      // 业务码 2001/2101/2201 = token 缺失/过期
-      if (typeof res.body === 'object' && res.body !== null) {
-        const code = (res.body as { code?: number }).code;
-        if (code === 2001 || code === 2101 || code === 2201) {
-          return needsLogin(this.lastSuccessAt, now);
-        }
-      }
+      if (isAuthenticationFailure(res)) return needsLogin(this.lastSuccessAt, now);
       if (res.status !== 200) {
-        // 页面被 LMS 弹去非 LMS 源（401 → timeout.html → 应用中心）时，
-        // 同源 fetch 会打到别的源上得到 404/0，这同样是「未登录」而非「接口坏了」。
-        return needsLogin(this.lastSuccessAt, now);
+        return {
+          source: SOURCE,
+          state: 'error',
+          message: `优学院会话探测失败（HTTP ${res.status}）`,
+          lastSuccessAt: this.lastSuccessAt,
+          lastAttemptAt: now,
+          requiresUserAction: false,
+        };
       }
-
-      // 【关键】HTTP 200 但页面渲染的是「网络错误，点击重新加载」= token 无效的兜底 UI。
-      // 若不识别，就会把「登录已失效」当成「已连接」，然后在同步时才莫名失败。
-      if (await this.detectNetworkError(page)) {
-        return needsLogin(this.lastSuccessAt, now, {
-          stale: true,
-        });
+      const body = res.body as { courseList?: unknown } | null;
+      if (!Array.isArray(body?.courseList)) {
+        return {
+          source: SOURCE,
+          state: 'error',
+          message: '优学院课程列表响应结构无法识别',
+          lastSuccessAt: this.lastSuccessAt,
+          lastAttemptAt: now,
+          requiresUserAction: false,
+        };
       }
 
       this.lastSuccessAt = now;
@@ -455,17 +469,29 @@ export class UlearningAssignmentSource implements AssignmentSource {
         requiresUserAction: false,
       };
     } catch (err) {
+      const authError = err instanceof UlearningAuthError ? err : null;
       const msg = err instanceof Error ? err.message : String(err);
-      const blocked = /ENOTFOUND|getaddrinfo|ECONNREFUSED/i.test(msg);
+      const blocked =
+        authError?.kind === 'network' || /ENOTFOUND|getaddrinfo|ECONNREFUSED/i.test(msg);
       return {
         source: SOURCE,
-        state: blocked ? 'network_blocked' : 'error',
-        message: blocked
-          ? '无法访问 lms.dgut.edu.cn，请确认已连接校园网或学校 VPN。'
-          : `检查登录状态失败：${msg.slice(0, 160)}`,
+        state:
+          authError?.kind === 'needs_login'
+            ? 'needs_login'
+            : authError?.kind === 'maintenance'
+              ? 'platform_maintenance'
+              : blocked
+                ? 'network_blocked'
+                : 'error',
+        message:
+          authError?.kind === 'needs_login'
+            ? authError.message
+            : blocked
+              ? '无法访问 lms.dgut.edu.cn，请确认已连接校园网或学校 VPN。'
+              : msg.slice(0, 200),
         lastSuccessAt: this.lastSuccessAt,
         lastAttemptAt: now,
-        requiresUserAction: blocked,
+        requiresUserAction: blocked || authError?.kind === 'needs_login',
       };
     }
   }
@@ -478,16 +504,12 @@ export class UlearningAssignmentSource implements AssignmentSource {
    * 不能把"没读到"当成"没有作业"。
    */
   async listAssignments(options: ListOptions = {}): Promise<ListItemsResult<Assignment>> {
-    const timeoutMs = options.timeoutMs ?? 120_000;
-    const page = await this.session.getPage(HOST);
-    page.setDefaultTimeout(timeoutMs);
-
     const status = await this.checkSession();
     if (status.state !== 'connected') {
       throw new Error(`${status.state}: ${status.message}`);
     }
 
-    const courses = await this.listCourses(page);
+    const courses = await this.listCourses();
     if (!courses) {
       throw new Error('parse_error: 课程列表结构无法识别');
     }
@@ -501,7 +523,7 @@ export class UlearningAssignmentSource implements AssignmentSource {
     for (const course of courses.slice(0, maxCourses)) {
       let rows: LmsHomeworkRow[];
       try {
-        rows = await this.listCourseHomeworks(page, course.id);
+        rows = await this.listCourseHomeworks(course.id);
       } catch (err) {
         // 单门课失败 ⇒ 降级但不整体失败（保留其它课程结果），同时如实标记 complete=false。
         complete = false;
@@ -551,10 +573,6 @@ export class UlearningAssignmentSource implements AssignmentSource {
    * 只读：全部为 GET（经 `lmsGet`，它只做 fetch，无 method 覆写）。
    */
   async listExams(options: ListOptions = {}): Promise<ListItemsResult<ExamItem>> {
-    const timeoutMs = options.timeoutMs ?? 120_000;
-    const page = await this.session.getPage(HOST);
-    page.setDefaultTimeout(timeoutMs);
-
     // 会话前置检查（复用现有实现，已实测可用）。
     const status = await this.checkSession();
     if (status.state !== 'connected') {
@@ -562,7 +580,7 @@ export class UlearningAssignmentSource implements AssignmentSource {
     }
 
     // 课程列表必须走 /courseapi（实测：/utestapi 下没有课程列表，证据表 A.5）。
-    const courses = await this.listCourses(page);
+    const courses = await this.listCourses();
     if (!courses) {
       throw new LmsExamParseError('课程列表结构无法识别');
     }
@@ -585,7 +603,7 @@ export class UlearningAssignmentSource implements AssignmentSource {
     for (const course of courseList) {
       const label = course.name ?? String(course.id);
       try {
-        const rows = await this.listCourseExamRows(page, course.id);
+        const rows = await this.listCourseExamRows(course.id);
         // 容器解析成功（哪怕 examList 为空）⇒ 该课程这侧可信。
         anyCourseParsed = true;
         const normalized = normalizeExamItems(
@@ -623,7 +641,7 @@ export class UlearningAssignmentSource implements AssignmentSource {
   }
 
   async close(): Promise<void> {
-    await this.session.close();
+    await Promise.all([this.session.close(), this.silentSession.close()]);
   }
 
   /** 诊断接入链路（供 UI「诊断」按钮使用）。 */
@@ -636,11 +654,8 @@ export class UlearningAssignmentSource implements AssignmentSource {
   // ── 内部实现 ──────────────────────────────────────────────
 
   /** 读取课程列表（实测可用）。 */
-  async listCourses(
-    page: Awaited<ReturnType<BrowserSession['getPage']>>,
-  ): Promise<LmsCourseRow[] | null> {
-    const res = await this.lmsGet(
-      page,
+  async listCourses(): Promise<LmsCourseRow[] | null> {
+    const res = await this.auth.get(
       '/courseapi/courses/students?keyword=&publishStatus=1&type=1&pn=1&ps=50&lang=zh',
     );
     const body = res.body as { courseList?: LmsCourseRow[] } | null;
@@ -663,12 +678,11 @@ export class UlearningAssignmentSource implements AssignmentSource {
    * @throws LmsExamParseError 两条分支都拿不到可解析容器
    */
   async listCourseExamRows(
-    page: Awaited<ReturnType<BrowserSession['getPage']>>,
     courseId: number,
     pageSize = 20,
   ): Promise<LmsExamRow[]> {
     return fetchExamRowsWithFallback(
-      (path) => this.lmsGet(page, path),
+      (path) => this.auth.get(path),
       courseId,
       pageSize,
     );
@@ -681,14 +695,12 @@ export class UlearningAssignmentSource implements AssignmentSource {
    * 分页读取直到取满 total。
    */
   async listCourseHomeworks(
-    page: Awaited<ReturnType<BrowserSession['getPage']>>,
     courseId: number,
     pageSize = 50,
   ): Promise<LmsHomeworkRow[]> {
     const all: LmsHomeworkRow[] = [];
     for (let pn = 1; pn <= 10; pn++) {
-      const res = await this.lmsGet(
-        page,
+      const res = await this.auth.get(
         `/courseapi/homeworks/student/v2?ocId=${courseId}&pn=${pn}&ps=${pageSize}&lang=zh`,
       );
       if (res.status !== 200) break;
@@ -706,50 +718,6 @@ export class UlearningAssignmentSource implements AssignmentSource {
       if (list.length < pageSize) break;
     }
     return all;
-  }
-
-  /**
-   * 带正确鉴权头的 LMS API 请求（含限流与退避）。
-   *
-   * 【实测关键】必须带 `Authorization`（取自 AUTHORIZATION cookie）与 `version: 1`。
-   * 请求经 RateLimiter 串行化，避免对学校平台造成压力。
-   */
-  private async lmsGet(
-    page: Awaited<ReturnType<BrowserSession['getPage']>>,
-    path: string,
-  ): Promise<{ status: number; body: unknown }> {
-    const attempt = async (): Promise<{ status: number; body: unknown }> => {
-      return page.evaluate(async (p: string) => {
-        const getCookie = (n: string) => {
-          const m = document.cookie.match(new RegExp('(^|;\\s*)' + n + '=([^;]*)'));
-          return m ? decodeURIComponent(m[2]!) : null;
-        };
-        const auth = getCookie('AUTHORIZATION');
-        const headers: Record<string, string> = { Accept: 'application/json' };
-        if (auth) {
-          headers['Authorization'] = auth;
-          headers['version'] = '1';
-        }
-        try {
-          const res = await fetch(p, { headers, credentials: 'include' });
-          const text = await res.text();
-          let body: unknown = null;
-          try {
-            body = JSON.parse(text);
-          } catch {
-            body = null;
-          }
-          return { status: res.status, body };
-        } catch (e) {
-          return { status: 0, body: { error: String(e) } };
-        }
-      }, path);
-    };
-
-    const r = await this.limiter.run(attempt);
-    if (r.ok && r.value) return r.value;
-    // 失败时返回最后一次结果（交给上层分类），并携带状态供退避判定
-    return r.value ?? { status: r.lastStatus ?? 0, body: null };
   }
 
   /**
@@ -837,56 +805,6 @@ export class UlearningAssignmentSource implements AssignmentSource {
     };
   }
 
-  /** 确保页面处在目标源下。 */
-  private async ensureOrigin(
-    page: Awaited<ReturnType<BrowserSession['getPage']>>,
-    origin: string,
-    fallbackUrl: string,
-  ): Promise<void> {
-    const current = safeUrl(page);
-    if (current.startsWith(origin)) return;
-    try {
-      await page.goto(fallbackUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-      await page.waitForTimeout(2_000);
-    } catch {
-      // 交由后续错误分类
-    }
-  }
-
-  /** 识别维护页。 */
-  private async detectMaintenance(
-    page: Awaited<ReturnType<BrowserSession['getPage']>>,
-  ): Promise<boolean> {
-    try {
-      const probe = await page.evaluate(async () => {
-        const r = await fetch(location.href, { credentials: 'include' });
-        const t = await r.text();
-        return { status: r.status, head: t.slice(0, 2000) };
-      });
-      if (probe.status === 503) return true;
-      return MAINTENANCE_MARKERS.some((m) => probe.head.includes(m));
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * 识别 LMS 的「网络错误，点击重新加载」兜底页。
-   *
-   * 这不是断网：该文案来自 `courseweb/common/nls/public.js` 的 `netError`，
-   * 是 `/courseapi/*` 拿不到有效 token 时课程列表请求失败渲染的 UI。
-   * 把它识别为「登录失效」而不是「网络不可达」，用户才知道该去重新登录。
-   */
-  private async detectNetworkError(
-    page: Awaited<ReturnType<BrowserSession['getPage']>>,
-  ): Promise<boolean> {
-    try {
-      const text = await page.evaluate(() => document.body?.innerText?.slice(0, 4000) ?? '');
-      return NETWORK_ERROR_MARKERS.every((m) => text.includes(m));
-    } catch {
-      return false;
-    }
-  }
 }
 
 /** 作业接口未验证的专用错误（保留以兼容既有引用）。 */

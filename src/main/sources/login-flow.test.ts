@@ -25,4 +25,26 @@ describe('automatic sync login flow', () => {
     expect(status.state).toBe('needs_login');
     expect(launch).not.toHaveBeenCalled();
   });
+
+  it('connects to LMS with a saved token without launching Edge', async () => {
+    const launch = vi.spyOn(BrowserSession.prototype, 'ensureContext');
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ courseList: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const source = new UlearningAssignmentSource({
+      userDataDir: 'C:/tmp/login-flow-lms-token',
+      headless: true,
+      getStoredToken: () => 'saved-token',
+      fetchImpl,
+    });
+
+    const status = await source.connect();
+
+    expect(status.state).toBe('connected');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(launch).not.toHaveBeenCalled();
+  });
 });

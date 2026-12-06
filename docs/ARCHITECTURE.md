@@ -19,7 +19,7 @@
 │  ┌──────┴──────────────────────────────┐                    │
 │  │ AssignmentSource 适配器              │                    │
 │  │  ├─ HwAssignmentSource   ✅ 已验证    │                    │
-│  │  └─ UlearningSource      ❌ 未验证    │                    │
+│  │  └─ UlearningSource      ✅ 已验证    │                    │
 │  └──────┬──────────────────────────────┘                    │
 └─────────┼───────────────────────────────────────────────────┘
           │ Playwright（channel: 'msedge'）
@@ -30,18 +30,18 @@
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## 2. 为什么用受控浏览器而不是直接 HTTP 请求
+## 2. 平台连接方式
 
 这是本项目最关键的架构决策，依据来自**实测**（见 PLATFORM_FINDINGS）：
 
 1. **hw 平台**：登录走中央认证 CAS OAuth2，密码在前端加盐加密；会话是服务端 session cookie，
    浏览器关闭即失效。纯 HTTP 客户端需要复刻整套认证流程，风险高且脆弱。
-2. **优学院 LMS**：使用 `AUTHORIZATION` cookie + 自定义请求头，401 时按业务 code 跳转超时页。
-3. 需求明确要求"**不要关闭或绕过验证码/MFA**"。用真实浏览器让用户手工登录，
-   是唯一既合规又稳健的方式。
+2. **优学院 LMS**：应用中心登录接口可以换取 `AUTHORIZATION` 票据，LMS 只读 API 直接接收
+   该票据请求头。票据失效时用 `safeStorage` 中的账号密码在后台续期，避免每次同步弹 Edge。
+3. 后台续期被验证码、短信验证或 MFA 拦住时，才回退到受控 Edge，由用户完成平台要求的验证。
 
-因此：**Playwright Core + `channel: 'msedge'`（调用本机已安装的 Edge，不下载 Chromium）**，
-使用应用专属 `userDataDir`，绝不触碰用户日常浏览器的 Cookie。
+hw 与优学院回退路径使用 **Playwright Core + `channel: 'msedge'`**，使用应用专属
+`userDataDir`，绝不触碰用户日常浏览器的 Cookie。
 
 ## 3. 数据流
 
@@ -121,13 +121,14 @@ webPreferences: {
 - 主进程对每个 IPC 入参**重新校验**（渲染进程视为不可信）
 - `app:openAssignment` 用 `isAllowedDetailUrl()` 做协议 + 域名双重校验
 
-### 学校页面侧
-- 学校页面运行在**独立 Playwright 浏览器**中，与 Electron 渲染进程完全隔离
+### 平台连接侧
+- hw 与优学院回退登录运行在**独立 Playwright 浏览器**中，与 Electron 渲染进程完全隔离
 - 不向学校页面注入任何系统 API
-- 不读取、不导出 Cookie；`fetch` 在页面上下文内完成，凭证不出浏览器
+- 优学院正常同步在主进程直连 LMS 只读 GET；`AUTHORIZATION` 只放请求头，不进入 IPC
+- 只有用户主动打开过受控浏览器时，才允许导入该应用自己的会话票据
 
 ### 凭证与日志
-- 不保存密码
+- 账号、密码与优学院票据使用 Electron `safeStorage` 加密保存
 - 不打印 Cookie / Token / Authorization
 - 诊断导出仅含版本、Edge 检测、状态统计
 - `.gitignore` 覆盖会话目录、HAR、调研产物
@@ -139,8 +140,10 @@ webPreferences: {
 | 领域模型 | `packages/shared/src/model/` | `Assignment`、`SyncOutcome`、日期归一化 |
 | 适配器接口 | `packages/shared/src/source/` | `AssignmentSource` 契约 |
 | 浏览器会话 | `src/main/browser/session.ts` | Edge 探测、持久化上下文、storageState |
+| 优学院后台认证 | `src/main/auth/ulearning-auth.ts` | 票据复用、密码续期、带鉴权的只读 GET |
+| 凭证保险箱 | `src/main/auth/credentials.ts` | `safeStorage` 加密保存账号密码与 LMS 票据 |
 | hw 适配器 | `src/main/sources/hw-source.ts` | 读取 `/api/student/plan` + `/api/student/homework`，归一化 |
-| LMS 适配器 | `src/main/sources/ulearning-source.ts` | 课程读取（已验证）+ 维护页识别；作业接口未验证 |
+| LMS 适配器 | `src/main/sources/ulearning-source.ts` | 后台票据登录、课程/作业/考试只读接入、Edge 回退 |
 | 同步编排 | `src/main/sync/sync-engine.ts` | 并发、失败隔离、缓存策略 |
 | 提醒 | `src/main/reminder/planner.ts` | 幂等键、阈值计算、静默时段、文案 |
 | 持久化 | `src/main/store/app-store.ts` | electron-store + schema 迁移 |

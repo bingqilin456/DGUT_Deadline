@@ -120,8 +120,8 @@ async function saveCredentials(): Promise<void> {
     });
     credentialsConfigured.value = true;
     credentialPassword.value = '';
-    await doLogin('hw');
     await doLogin('ulearning');
+    await doLogin('hw');
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -394,8 +394,8 @@ onUnmounted(() => {
       <form class="credential-card" @submit.prevent="saveCredentials">
         <h2 id="credential-title">配置平台登录</h2>
         <p class="credential-copy">
-          请输入莞工统一认证账号和密码。应用会使用系统加密保存，并在受控 Edge 窗口中自动填写。
-          验证码、短信验证和登录按钮仍由你在浏览器中完成。
+          请输入莞工统一认证账号和密码。应用会使用系统加密保存；优学院会优先在后台自动保持登录，
+          定时同步不会反复弹出浏览器。若平台要求验证码或短信验证，才会打开受控 Edge。
         </p>
         <label>
           <span>账号</span>
@@ -406,7 +406,7 @@ onUnmounted(() => {
           <input v-model="credentialPassword" type="password" autocomplete="current-password" />
         </label>
         <button class="btn btn-primary" type="submit" :disabled="savingCredentials">
-          {{ savingCredentials ? '保存并打开登录页…' : '保存并登录' }}
+          {{ savingCredentials ? '正在登录两个平台…' : '保存并登录' }}
         </button>
       </form>
     </div>
