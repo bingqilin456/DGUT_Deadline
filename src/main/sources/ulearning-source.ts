@@ -366,6 +366,16 @@ export class UlearningAssignmentSource implements AssignmentSource {
 
   async checkSession(opts: { skipNavigation?: boolean } = {}): Promise<SessionStatus> {
     const now = new Date().toISOString();
+    if (!this.session.isRunning) {
+      return {
+        source: SOURCE,
+        state: 'needs_login',
+        message: '受控 Edge 尚未启动。点击「登录」后才会打开浏览器并尝试恢复会话。',
+        lastSuccessAt: this.lastSuccessAt,
+        lastAttemptAt: now,
+        requiresUserAction: true,
+      };
+    }
     try {
       const page = await this.session.getPage(HOST);
 
